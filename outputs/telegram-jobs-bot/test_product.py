@@ -142,6 +142,23 @@ class ProductTests(unittest.TestCase):
         self.app.handle(self.message(101, '-'))
         self.assertEqual(self.app.store.get(101)['preferences']['countries'], ['PL'])
 
+    def test_exclusion_removal_is_stable_and_clear_requires_confirmation(self):
+        for uid in (101, 202):
+            self.app.store.ensure(uid)
+            self.app.store.update(uid, excluded=['Java', 'PHP'])
+        remove = 'settings:excluded_remove:' + search_settings.exclusion_key('Java')
+        self.app.handle(self.callback(101, remove))
+        self.app.handle(self.callback(101, remove))  # A repeated old click cannot delete PHP.
+        self.assertEqual(self.app.store.get(101)['preferences']['excluded'], ['PHP'])
+        self.app.handle(self.callback(101, 'settings:excluded:add'))
+        self.app.handle(self.message(101, 'Java, PHP'))
+        self.assertEqual(self.app.store.get(101)['preferences']['excluded'], ['PHP', 'Java'])
+        self.app.handle(self.callback(101, 'settings:excluded:clear'))
+        self.assertEqual(self.app.store.get(101)['preferences']['excluded'], ['PHP', 'Java'])
+        self.app.handle(self.callback(101, 'settings:excluded:clear_yes'))
+        self.assertEqual(self.app.store.get(101)['preferences']['excluded'], [])
+        self.assertEqual(self.app.store.get(202)['preferences']['excluded'], ['Java', 'PHP'])
+
     def test_onboarding_two_users_separate_and_persistent(self):
         self.app.handle(self.message(101, '/start'))
         self.app.handle(self.message(202, '/start'))

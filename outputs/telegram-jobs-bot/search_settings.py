@@ -1,5 +1,6 @@
 """Telegram settings conversation. Every operation uses the authenticated private user."""
 import datetime as dt
+import hashlib
 from pathlib import PurePath
 import profiles
 import ui
@@ -23,6 +24,21 @@ COUNTRY_GROUPS = {'pl': ('Польша', {'PL'}),
                   'eu': ('Евросоюз', profiles.EU_COUNTRIES - {'PL'}),
                   'gb': ('Британия', {'GB'})}
 OTHER_COUNTRIES = profiles.ISO_COUNTRIES - profiles.EU_COUNTRIES - {'GB'}
+
+
+def exclusion_key(word):
+    return hashlib.sha256(word.encode('utf-8')).hexdigest()[:16]
+
+
+def exclusions(bot, config, sender, store, uid, message_id=None):
+    words = store.get(uid)['preferences']['excluded']
+    keys = [[dict(text='✕ ' + word, callback_data='settings:excluded_remove:' + exclusion_key(word))] for word in words]
+    keys.append([dict(text='＋ Добавить слова', callback_data='settings:excluded:add')])
+    if words:
+        keys.append([dict(text='🗑 Очистить список', callback_data='settings:excluded:clear')])
+    return send(bot, config, sender, 'Исключённые слова / компании\n\n' +
+                ('Нажми на слово, чтобы убрать его из исключений.' if words else 'Список пуст — исключений нет.'),
+                {'inline_keyboard': keys + BACK['inline_keyboard']}, message_id)
 
 
 def country_summary(countries):
@@ -108,9 +124,30 @@ def callback(bot, config, sender, store, uid, action, message_id=None):
     expected = {'home': 2, 'edit': 3, 'choose': 3, 'toggle': 4, 'money': 2, 'currency': 3,
                 'period': 3, 'unknown': 2, 'flag': 3, 'tech_mode': 2, 'delivery': 2,
                 'pause': 2, 'cv': 2, 'download': 2, 'remove_cv': 2,
-                'countries': 2, 'region': 3, 'other_countries': 2}
+                'countries': 2, 'region': 3, 'other_countries': 2,
+                'excluded': 3, 'excluded_remove': 3}
     if sub not in expected or len(parts) != expected[sub]:
         raise ValueError('Invalid settings action')
+    if (sub == 'edit' and parts[2] == 'excluded') or sub in ('excluded', 'excluded_remove'):
+        store.set_pending(uid, None)
+        operation = parts[2] if sub == 'excluded' else 'home'
+        if sub == 'excluded_remove':
+            words = store.get(uid)['preferences']['excluded']
+            kept = [word for word in words if exclusion_key(word) != parts[2]]
+            if kept != words:
+                store.update(uid, excluded=kept)
+        if operation == 'add':
+            store.set_pending(uid, 'excluded_add')
+            return send(bot, config, sender, 'Введи слова или компании через запятую. Они добавятся к текущему списку. /cancel — отменить.', message_id=message_id)
+        if operation == 'clear':
+            return send(bot, config, sender, 'Очистить весь список исключённых слов?', {'inline_keyboard': [
+                [dict(text='Да, очистить', callback_data='settings:excluded:clear_yes'),
+                 dict(text='Отмена', callback_data='settings:excluded:home')]]}, message_id)
+        if operation == 'clear_yes':
+            store.update(uid, excluded=[])
+        elif operation not in ('home', 'clear_yes'):
+            raise ValueError('Unknown exclusions action')
+        return exclusions(bot, config, sender, store, uid, message_id)
     if sub == 'edit' and parts[2] == 'countries':
         sub = 'countries'  # Older settings cards open the new selector too.
     if sub == 'other_countries':
@@ -235,7 +272,10 @@ def message(bot, config, sender, store, uid, msg):
     field = record['pending']
     if field and field != 'cv' and text and not text.startswith('/'):
         try:
-            if field == 'countries_other':
+            if field == 'excluded_add':
+                added = profiles.parse_text('excluded', text)['excluded']
+                changes = {'excluded': list(dict.fromkeys(record['preferences']['excluded'] + added))}
+            elif field == 'countries_other':
                 extra = OTHER_COUNTRIES if text.casefold() in ('все', 'all') else set(profiles.parse_text('countries', text)['countries'])
                 if extra - OTHER_COUNTRIES:
                     raise ValueError('Польшу, Евросоюз и Британию выбирай кнопками. Здесь укажи другие страны.')
@@ -248,6 +288,9 @@ def message(bot, config, sender, store, uid, msg):
             send(bot, config, sender, str(error) + '\nПопробуй ещё раз или /cancel.')
             return True
         store.set_pending(uid, None)
+        if field == 'excluded_add':
+            exclusions(bot, config, sender, store, uid)
+            return True
         show(bot, config, sender, store, uid)
         return True
     return False
