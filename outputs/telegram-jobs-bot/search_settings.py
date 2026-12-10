@@ -19,6 +19,24 @@ FIELDS = {
 }
 PERIODS = {'month': 'месяц', 'year': 'год', 'hour': 'час'}
 BACK = {'inline_keyboard': [[{'text': '← Параметры поиска', 'callback_data': 'settings:home'}]]}
+COUNTRY_GROUPS = {'pl': ('Польша', {'PL'}),
+                  'eu': ('Евросоюз', profiles.EU_COUNTRIES - {'PL'}),
+                  'gb': ('Британия', {'GB'})}
+OTHER_COUNTRIES = profiles.ISO_COUNTRIES - profiles.EU_COUNTRIES - {'GB'}
+
+
+def country_summary(countries):
+    remaining = set(countries)
+    labels = []
+    for label, codes in COUNTRY_GROUPS.values():
+        if codes <= remaining:
+            labels.append(label)
+            remaining -= codes
+    if OTHER_COUNTRIES <= remaining:
+        labels.append('Остальной мир')
+        remaining -= OTHER_COUNTRIES
+    labels += [profiles.COUNTRIES.get(code, code) for code in sorted(remaining)]
+    return ', '.join(labels) or 'Любые'
 
 
 def check_owner(bot, config, uid):
@@ -42,7 +60,7 @@ def summary(record):
             + '\nВакансии: ' + joined('roles')
             + '\nДоговор: ' + joined('contracts', profiles.CONTRACTS)
             + '\nФормат: ' + joined('modes', profiles.MODES)
-            + '\nСтраны: ' + joined('countries', profiles.COUNTRIES)
+            + '\nСтраны: ' + country_summary(p['countries'])
             + '\nГорода (офис/гибрид): ' + joined('cities')
             + '\nУровень: ' + joined('levels', profiles.LEVELS)
             + '\nЗарплата: ' + amount(p['salary_min']) + ' – ' + amount(p['salary_max']) + ' ' + p['currency'] + ' / ' + PERIODS[p['period']]
@@ -66,7 +84,7 @@ def show(bot, config, sender, store, uid, message_id=None):
     buttons = [
         [('Названия вакансий', 'edit:roles')],
         [('Тип договора', 'choose:contracts'), ('Формат работы', 'choose:modes')],
-        [('Страны', 'edit:countries'), ('Города', 'edit:cities')],
+        [('Страны', 'countries'), ('Города', 'edit:cities')],
         [('Зарплата от', 'edit:salary_min'), ('Зарплата до', 'edit:salary_max')],
         [('Валюта / период', 'money')],
         [('Уровень опыта', 'choose:levels'), ('Технологии', 'edit:technologies')],
@@ -89,9 +107,28 @@ def callback(bot, config, sender, store, uid, action, message_id=None):
     sub = parts[1] if len(parts) > 1 else 'home'
     expected = {'home': 2, 'edit': 3, 'choose': 3, 'toggle': 4, 'money': 2, 'currency': 3,
                 'period': 3, 'unknown': 2, 'flag': 3, 'tech_mode': 2, 'delivery': 2,
-                'pause': 2, 'cv': 2, 'download': 2, 'remove_cv': 2}
+                'pause': 2, 'cv': 2, 'download': 2, 'remove_cv': 2,
+                'countries': 2, 'region': 3, 'other_countries': 2}
     if sub not in expected or len(parts) != expected[sub]:
         raise ValueError('Invalid settings action')
+    if sub == 'edit' and parts[2] == 'countries':
+        sub = 'countries'  # Older settings cards open the new selector too.
+    if sub == 'other_countries':
+        store.set_pending(uid, 'countries_other')
+        return send(bot, config, sender, 'Остальной мир\n\nУкажи страны через запятую, например США, Канада, CH. «Все» — все страны вне ЕС и Британии; «-» — убрать их. Польша, ЕС и Британия сохранятся. /cancel — отменить.', message_id=message_id)
+    if sub in ('countries', 'region'):
+        store.set_pending(uid, None)
+        chosen = set(store.get(uid)['preferences']['countries'])
+        if sub == 'region':
+            if parts[2] not in COUNTRY_GROUPS:
+                raise ValueError('Unknown country group')
+            codes = COUNTRY_GROUPS[parts[2]][1]
+            chosen = chosen - codes if codes <= chosen else chosen | codes
+            store.update(uid, countries=sorted(chosen))
+        keys = [[dict(text=('✓ ' if codes <= chosen else '◐ ' if codes & chosen else '○ ') + label,
+                      callback_data='settings:region:' + key)] for key, (label, codes) in COUNTRY_GROUPS.items()]
+        keys.append([dict(text=('✓ ' if chosen & OTHER_COUNTRIES else '○ ') + 'Остальной мир (указать)', callback_data='settings:other_countries')])
+        return send(bot, config, sender, 'Страны\n\nМожно выбрать несколько вариантов. Польша выбирается отдельно; «Евросоюз» — остальные страны ЕС. Пустой выбор — любые страны.\nУдалёнка только внутри другой страны не подтверждает возможность работать из Польши.\n\nСейчас: ' + country_summary(chosen), {'inline_keyboard': keys + BACK['inline_keyboard']}, message_id)
     if sub == 'edit':
         field = parts[2]
         if field not in FIELDS:
@@ -198,7 +235,13 @@ def message(bot, config, sender, store, uid, msg):
     field = record['pending']
     if field and field != 'cv' and text and not text.startswith('/'):
         try:
-            changes = profiles.parse_text(field, text)
+            if field == 'countries_other':
+                extra = OTHER_COUNTRIES if text.casefold() in ('все', 'all') else set(profiles.parse_text('countries', text)['countries'])
+                if extra - OTHER_COUNTRIES:
+                    raise ValueError('Польшу, Евросоюз и Британию выбирай кнопками. Здесь укажи другие страны.')
+                changes = {'countries': sorted((set(record['preferences']['countries']) - OTHER_COUNTRIES) | extra)}
+            else:
+                changes = profiles.parse_text(field, text)
             store.update(uid, **changes)
         except ValueError as error:
             event_log.OUTCOME.set('rejected')

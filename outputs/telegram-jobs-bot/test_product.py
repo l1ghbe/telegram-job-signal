@@ -116,6 +116,32 @@ class ProductTests(unittest.TestCase):
         return dict(update_id=1, callback_query=dict(id='q', **{'from': {'id': uid}}, data=action,
                     message=dict(message_id=10, chat=dict(id=uid, type='private'))))
 
+    def test_country_groups_custom_input_and_user_isolation(self):
+        self.app.store.ensure(101)
+        self.app.store.ensure(202)
+        for region in ('pl', 'eu', 'gb'):
+            self.app.handle(self.callback(101, 'settings:region:' + region))
+        self.assertEqual(set(self.app.store.get(101)['preferences']['countries']), profiles.EU_COUNTRIES | {'GB'})
+        self.app.handle(self.callback(101, 'settings:other_countries'))
+        self.app.handle(self.message(101, 'США, Канада'))
+        chosen = set(self.app.store.get(101)['preferences']['countries'])
+        self.assertEqual(chosen, profiles.EU_COUNTRIES | {'GB', 'US', 'CA'})
+        self.assertEqual(self.app.store.get(202)['preferences']['countries'], [])
+        self.app.handle(self.callback(101, 'settings:region:eu'))
+        self.assertEqual(set(self.app.store.get(101)['preferences']['countries']), {'PL', 'GB', 'US', 'CA'})
+
+    def test_country_rest_of_world_and_summary(self):
+        self.app.store.ensure(101)
+        self.app.store.update(101, countries=['PL'])
+        self.app.handle(self.callback(101, 'settings:other_countries'))
+        self.app.handle(self.message(101, 'Все'))
+        chosen = set(self.app.store.get(101)['preferences']['countries'])
+        self.assertEqual(chosen, search_settings.OTHER_COUNTRIES | {'PL'})
+        self.assertEqual(search_settings.country_summary(chosen), 'Польша, Остальной мир')
+        self.app.handle(self.callback(101, 'settings:other_countries'))
+        self.app.handle(self.message(101, '-'))
+        self.assertEqual(self.app.store.get(101)['preferences']['countries'], ['PL'])
+
     def test_onboarding_two_users_separate_and_persistent(self):
         self.app.handle(self.message(101, '/start'))
         self.app.handle(self.message(202, '/start'))

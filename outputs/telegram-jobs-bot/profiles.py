@@ -15,6 +15,7 @@ CONTRACTS = {'uop': 'UoP — трудовой', 'b2b': 'B2B', 'uz': 'UZ — umow
 MODES = {'remote': 'Удалённо', 'hybrid': 'Гибрид', 'onsite': 'Офис'}
 LEVELS = {'intern': 'Стажёр', 'junior': 'Junior', 'mid': 'Middle', 'senior': 'Senior', 'lead': 'Lead / Manager'}
 MAX_CV_BYTES = 200 * 1024
+EU_COUNTRIES = set('AT BE BG HR CY CZ DK EE FI FR DE GR HU IE IT LV LT LU MT NL PL PT RO SK SI ES SE'.split())
 COUNTRIES = {'PL': 'Польша', 'DE': 'Германия', 'NL': 'Нидерланды', 'CZ': 'Чехия',
              'ES': 'Испания', 'PT': 'Португалия', 'FR': 'Франция', 'GB': 'Великобритания',
              'US': 'США', 'CA': 'Канада', 'UA': 'Украина', 'LT': 'Литва'}
@@ -172,7 +173,7 @@ def items(text, limit=20):
 
 def validate(p):
     for field in ('roles', 'technologies', 'cities', 'countries', 'languages', 'excluded'):
-        if not isinstance(p[field], list) or len(p[field]) > 20 or any(not isinstance(x, str) or not x.strip() or len(x) > 80 for x in p[field]):
+        if not isinstance(p[field], list) or len(p[field]) > (250 if field == 'countries' else 20) or any(not isinstance(x, str) or not x.strip() or len(x) > 80 for x in p[field]):
             raise ValueError('Некорректный список параметров.')
     for field, options in [('contracts', CONTRACTS), ('modes', MODES), ('levels', LEVELS)]:
         if not isinstance(p[field], list) or set(p[field]) - set(options):
@@ -209,7 +210,9 @@ def parse_text(field, text):
             aliases = {'poland': 'PL', 'polska': 'PL', 'польша': 'PL', 'germany': 'DE', 'германия': 'DE',
                        'netherlands': 'NL', 'нидерланды': 'NL', 'czechia': 'CZ', 'чехия': 'CZ',
                        'spain': 'ES', 'испания': 'ES', 'portugal': 'PT', 'португалия': 'PT',
-                       'france': 'FR', 'франция': 'FR', 'uk': 'GB', 'usa': 'US', 'сша': 'US'}
+                       'france': 'FR', 'франция': 'FR', 'uk': 'GB', 'британия': 'GB', 'великобритания': 'GB',
+                       'usa': 'US', 'сша': 'US', 'canada': 'CA', 'канада': 'CA',
+                       'switzerland': 'CH', 'швейцария': 'CH'}
             result = list(dict.fromkeys(aliases.get(fold(v), v.upper()) for v in result))
         return {field: result}
     if field == 'timezone':
