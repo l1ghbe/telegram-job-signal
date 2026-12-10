@@ -4,7 +4,7 @@ from pathlib import PurePath
 import profiles
 import ui
 
-MAX_CV_BYTES = 10 * 1024 * 1024
+MAX_CV_BYTES = profiles.MAX_CV_BYTES
 FIELDS = {
     'timezone': ('Часовой пояс', 'Введи IANA-пояс: Europe/Warsaw, Europe/Berlin, Asia/Tbilisi, UTC. Он задаёт часы доставки.'),
     'roles': ('Названия вакансий', 'Введи одно или несколько названий через запятую. Достаточно совпадения одного названия в заголовке. Например: Product Manager, L&D, Learning and Development, Training Specialist. Можно смешать IT и другие направления.'),
@@ -20,6 +20,12 @@ PERIODS = {'month': 'месяц', 'year': 'год', 'hour': 'час'}
 BACK = {'inline_keyboard': [[{'text': '← Параметры поиска', 'callback_data': 'settings:home'}]]}
 
 
+def check_owner(bot, config, uid):
+    ui.check_recipient(bot, config)
+    if config.get('chat_id') != uid:
+        raise ValueError('Private settings owner mismatch')
+
+
 def send(bot, config, sender, text, markup=BACK, message_id=None):
     return ui.panel(bot, config, sender, text, markup, message_id, key='settings', reuse=message_id is not None)
 
@@ -29,6 +35,7 @@ def summary(record):
     joined = lambda field, names={}: (', '.join(names.get(v, v) for v in p[field])[:220] or 'Любые')
     amount = lambda x: f'{x:g}' if x is not None else '—'
     return ('⚙️ ПАРАМЕТРЫ ПОИСКА\n\n'
+            + '👤 ' + str(record.get('display_name') or 'Ваш профиль') + ' · ID ' + str(record['user_id']) + '\n'
             + ('⏸ Рассылка на паузе' if p['paused'] else '▶️ Рассылка включена')
             + '\nДоставка: ' + ('круглосуточно' if p['delivery_all_day'] else '08:00–23:00') + ' · ' + p['timezone']
             + '\nВакансии: ' + joined('roles')
@@ -50,6 +57,7 @@ def summary(record):
 
 
 def show(bot, config, sender, store, uid, message_id=None):
+    check_owner(bot, config, uid)
     r = store.ensure(uid)
     p = r['preferences']
     buttons = [
@@ -72,9 +80,15 @@ def show(bot, config, sender, store, uid, message_id=None):
 
 
 def callback(bot, config, sender, store, uid, action, message_id=None):
+    check_owner(bot, config, uid)
     store.ensure(uid)
     parts = action.split(':')
     sub = parts[1] if len(parts) > 1 else 'home'
+    expected = {'home': 2, 'edit': 3, 'choose': 3, 'toggle': 4, 'money': 2, 'currency': 3,
+                'period': 3, 'unknown': 2, 'flag': 3, 'tech_mode': 2, 'delivery': 2,
+                'pause': 2, 'cv': 2, 'download': 2, 'remove_cv': 2}
+    if sub not in expected or len(parts) != expected[sub]:
+        raise ValueError('Invalid settings action')
     if sub == 'edit':
         field = parts[2]
         if field not in FIELDS:
@@ -132,7 +146,7 @@ def callback(bot, config, sender, store, uid, action, message_id=None):
             keys.append([dict(text='📥 Посмотреть / скачать CV', callback_data='settings:download')])
             keys.append([dict(text='Убрать CV из профиля', callback_data='settings:remove_cv')])
         keys += BACK['inline_keyboard']
-        return send(bot, config, sender, '📄 МОЁ CV\n\n' + (r['cv']['name'] if r['cv'] else 'Файл ещё не загружен.') + '\nОтправь документ PDF или DOCX до 10 МБ. Новый файл заменит предыдущий в профиле.\nБот хранит личную ссылку file_id на документ в Telegram; файл доступен только в твоём профиле. Текст CV пока не анализируется автоматически.', {'inline_keyboard': keys}, message_id)
+        return send(bot, config, sender, '📄 МОЁ CV\n\n' + (r['cv']['name'] if r['cv'] else 'Файл ещё не загружен.') + '\nОтправь документ PDF или DOCX до 200 КБ. Новый файл заменит предыдущий в профиле.\nБот хранит личную ссылку file_id на документ в Telegram; файл доступен только в твоём профиле. Текст CV пока не анализируется автоматически.', {'inline_keyboard': keys}, message_id)
     elif sub == 'download':
         cv = store.get(uid)['cv']
         if not cv:
@@ -148,6 +162,7 @@ def callback(bot, config, sender, store, uid, action, message_id=None):
 
 
 def message(bot, config, sender, store, uid, msg):
+    check_owner(bot, config, uid)
     record = store.ensure(uid)
     text = msg.get('text', '').strip()
     if text == '/cancel':
@@ -163,8 +178,8 @@ def message(bot, config, sender, store, uid, msg):
             send(bot, config, sender, 'Пришли CV документом PDF или DOCX. Текущий файл сохранён без изменений.')
             return True
         size = doc.get('file_size')
-        if not isinstance(size, int) or not 0 < size <= MAX_CV_BYTES or not doc.get('file_id'):
-            send(bot, config, sender, 'Допустим PDF/DOCX до 10 МБ с известным размером. Текущий файл сохранён без изменений.')
+        if isinstance(size, bool) or not isinstance(size, int) or not 0 < size <= MAX_CV_BYTES or not doc.get('file_id'):
+            send(bot, config, sender, 'Допустим PDF/DOCX до 200 КБ с известным размером. Текущий файл сохранён без изменений.')
             return True
         store.set_cv(uid, dict(file_id=doc['file_id'], unique_id=doc.get('file_unique_id'), name=name,
                               size=size, uploaded_at=dt.datetime.now(dt.timezone.utc).isoformat()))

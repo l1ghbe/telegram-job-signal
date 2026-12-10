@@ -45,11 +45,13 @@ class App:
         record = self.store.ensure(uid)
         root = self.store.account_root(uid)
         context = SimpleNamespace(ROOT=root, api=self.sender, formatted=legacy.formatted,
+                                  USER_ID=uid,
                                   SEARCH_PROFILE=record['preferences'], MULTIUSER=True,
                                   CONTROL=root / '.control.json', OUTBOX=root / 'work/telegram-outbox')
         marker = self.root / '.owner-migrated'
         if marker.exists() and marker.read_text().strip() == str(uid):
             context.OUTBOX = legacy.OUTBOX
+            context.REQUIRE_CV_SCORE = True
             context.OWNER_DOCUMENTS = record['cv'] is None
             facts_path = root / 'cv-facts.json'
             if context.OWNER_DOCUMENTS and facts_path.exists():
@@ -109,6 +111,7 @@ class App:
         if msg.get('chat', {}).get('type') != 'private' or msg['chat'].get('id') != uid:
             return
         profiles.user_id(uid)
+        self.store.record_identity(uid, owner)
         ctx, config = self.context(uid)
         mid = msg.get('message_id') if query else None
         if query:
@@ -180,6 +183,8 @@ class App:
         current = self.store.get(uid)
         if current['revision'] != r['revision'] or current['preferences']['paused']:
             return
+        jobs = [job for job in jobs if search_match.matches(job, p)]
+        stats['matches'] = len(jobs)
         new = digest.ingest(ctx.ROOT, dict(id='profile-' + stats['checked_at'], checked_at=stats['checked_at'], jobs=jobs, morning=False, error='', multiuser=True))
         stats.update(new=new, revision=r['revision'])
         with digest.connect(ctx.ROOT) as db:
@@ -204,10 +209,13 @@ class App:
             entries = db.execute("SELECT * FROM vacancies WHERE sent_at IS NULL AND decision='new' ORDER BY first_seen DESC,id").fetchall()
         entries = [r for r in entries if search_match.matches(json.loads(r['data']), record['preferences'])]
         if entries:
-            if getattr(ctx, 'OWNER_DOCUMENTS', False):
+            if getattr(ctx, 'REQUIRE_CV_SCORE', False):
                 import cv_scoring
                 entries = cv_scoring.prepare(ctx.ROOT, getattr(ctx, 'CV_FACTS', None), entries, delivery=True)
             if not entries:
+                return
+            latest = self.store.get(uid)
+            if latest['preferences']['paused'] or latest['revision'] != record['revision']:
                 return
             browsing.publish(ctx, config, self.sender, entries)
 

@@ -14,6 +14,7 @@ CONTRACTS = {'uop': 'UoP — трудовой', 'b2b': 'B2B', 'uz': 'UZ — umow
              'uod': 'UoD — umowa o dzieło', 'freelance': 'Freelance', 'internship': 'Стажировка'}
 MODES = {'remote': 'Удалённо', 'hybrid': 'Гибрид', 'onsite': 'Офис'}
 LEVELS = {'intern': 'Стажёр', 'junior': 'Junior', 'mid': 'Middle', 'senior': 'Senior', 'lead': 'Lead / Manager'}
+MAX_CV_BYTES = 200 * 1024
 COUNTRIES = {'PL': 'Польша', 'DE': 'Германия', 'NL': 'Нидерланды', 'CZ': 'Чехия',
              'ES': 'Испания', 'PT': 'Португалия', 'FR': 'Франция', 'GB': 'Великобритания',
              'US': 'США', 'CA': 'Канада', 'UA': 'Украина', 'LT': 'Литва'}
@@ -43,6 +44,10 @@ class Store:
             db.execute('''CREATE TABLE IF NOT EXISTS profiles (
                 user_id INTEGER PRIMARY KEY, preferences TEXT NOT NULL, pending TEXT,
                 cv TEXT, revision INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL)''')
+            columns = {row[1] for row in db.execute('PRAGMA table_info(profiles)')}
+            for name in ('first_name', 'last_name', 'username', 'display_name', 'last_seen_at'):
+                if name not in columns:
+                    db.execute('ALTER TABLE profiles ADD COLUMN ' + name + ' TEXT')
         os.chmod(self.root / 'profiles.sqlite3', 0o600)
 
     @contextmanager
@@ -78,6 +83,17 @@ class Store:
         with self.connect() as db:
             db.execute('UPDATE profiles SET pending=? WHERE user_id=?', (field, uid))
 
+    def record_identity(self, uid, telegram_user):
+        """Mutable labels from Telegram; only numeric uid is used for ownership."""
+        if telegram_user.get('id') != user_id(uid):
+            raise ValueError('Identity owner mismatch')
+        self.ensure(uid)
+        names = {key: str(telegram_user.get(key) or '')[:128] for key in ('first_name', 'last_name', 'username')}
+        display = ' '.join(filter(None, (names['first_name'], names['last_name']))) or names['username'] or 'Пользователь'
+        with self.connect() as db:
+            db.execute('UPDATE profiles SET first_name=?,last_name=?,username=?,display_name=?,last_seen_at=? WHERE user_id=?',
+                       (names['first_name'], names['last_name'], names['username'] or None, display, now(), uid))
+
     def update(self, uid, **changes):
         user_id(uid)
         if set(changes) - set(DEFAULT):
@@ -108,9 +124,15 @@ class Store:
 
     def set_cv(self, uid, document):
         # Telegram already stores the uploaded document. Keep only the owning user's file reference.
+        if document is not None:
+            size = document.get('size')
+            if isinstance(size, bool) or not isinstance(size, int) or not 0 < size <= MAX_CV_BYTES:
+                raise ValueError('CV должно быть не больше 200 КБ.')
+            if not isinstance(document.get('file_id'), str) or not document['file_id']:
+                raise ValueError('Требуется ссылка на документ Telegram.')
         self.ensure(uid)
         with self.connect() as db:
-            db.execute('UPDATE profiles SET cv=?,pending=NULL,updated_at=? WHERE user_id=?',
+            db.execute('UPDATE profiles SET cv=?,pending=NULL,revision=revision+1,updated_at=? WHERE user_id=?',
                        (json.dumps(document) if document else None, now(), uid))
 
     def users(self):

@@ -223,6 +223,7 @@ def set_decision(root, jid, decision):
 
 
 def mark(bot, config, sender, action, message_id):
+    ui.check_recipient(bot, config)
     _, _, jid, decision = action.split(':')
     row = set_decision(bot.ROOT, jid, decision)
     job = json.loads(row['data'])
@@ -345,6 +346,7 @@ def status(root):
 
 
 def show(bot, config, sender, action, message_id=None):
+    ui.check_recipient(bot, config)
     markup = HOME
     if action == 'feed:unseen':
         import browsing

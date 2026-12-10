@@ -31,6 +31,7 @@ def overview_buttons(cid, index=0):
 
 
 def publish(bot, config, sender, entries, message_id=None, error='', collection_id=None):
+    ui.check_recipient(bot, config)
     cid = collection_id or create(bot.ROOT, entries)
     start_index = 0
     if collection_id:
@@ -92,6 +93,7 @@ def show(bot, config, sender, cid, index, message_id, prefix=''):
 
 
 def callback(bot, config, sender, action, message_id):
+    ui.check_recipient(bot, config)
     parts = action.split(':')
     cid, index = parts[2], int(parts[3])
     if parts[1] == 'more':

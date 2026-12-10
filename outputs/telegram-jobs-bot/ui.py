@@ -13,7 +13,15 @@ HOME = {'inline_keyboard': [[{'text': '📌 Нужно моё действие',
                             {'text': 'Помощь', 'callback_data': 'home:help'}]]}
 
 
+def check_recipient(bot, config):
+    if getattr(bot, 'USER_ID', None) is not None and config.get('chat_id') != bot.USER_ID:
+        raise ValueError('Private profile recipient mismatch')
+    if getattr(bot, 'USER_ID', None) is not None and bot.ROOT.name != str(bot.USER_ID):
+        raise ValueError('Private profile storage mismatch')
+
+
 def panel(bot, config, sender, text, markup=None, message_id=None, key='dashboard', reuse=True):
+    check_recipient(bot, config)
     path = bot.ROOT / '.ui.json'
     with STATE_LOCK:
         state = json.loads(path.read_text()) if path.exists() else {}
