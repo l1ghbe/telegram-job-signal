@@ -1,0 +1,13 @@
+.git
+.env
+.env.*
+**/.config.json
+**/.multiuser.json
+**/users-state
+**/__pycache__
+**/*.sqlite3*
+**/*.log
+**/*.pdf
+**/node_modules
+work
+snapshot

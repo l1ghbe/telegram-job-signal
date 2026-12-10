@@ -6,6 +6,12 @@ import plistlib
 import subprocess
 import sys
 import shutil
+import argparse
+
+parser = argparse.ArgumentParser()
+parser.add_argument('--multi-user', action='store_true', help='Enable separate user search profiles')
+parser.add_argument('--migrate-owner', action='store_true', help='Import the existing personal inbox and search defaults')
+args = parser.parse_args()
 
 source = Path(__file__).resolve().parent
 root = Path.home() / 'Library' / 'Application Support' / 'FrontendJobsBot'
@@ -26,8 +32,10 @@ shutil.copyfile(source / 'diagnostics.py', root / 'diagnostics.py')
 shutil.copyfile(source / 'browser_settings.py', root / 'browser_settings.py')
 shutil.copyfile(source / 'browser_preflight.py', root / 'browser_preflight.py')
 shutil.copyfile(source / 'cancellation.py', root / 'cancellation.py')
-for name in ['digest.py', 'collector.py', 'portals.py', 'browsing.py', 'rescue.py', 'job-sources.json']:
+for name in ['digest.py', 'collector.py', 'portals.py', 'browsing.py', 'rescue.py', 'job-sources.json', 'application_docs.py', 'matching.py', 'motivation.py', 'profiles.py', 'search_settings.py', 'search_match.py', 'discovery.py', 'product.py']:
     shutil.copyfile(source / name, root / name)
+if args.multi_user:
+    (root / '.multiuser.json').write_text(json.dumps({'enabled': True, 'migrate_owner': args.migrate_owner}))
 (root / '.mode.json').write_text(json.dumps({'mode': 'notifications-only'}))
 exchange = root / 'exchange'
 for name in ['questions', 'answers', 'outbox', 'results', 'progress', 'cancellations']:

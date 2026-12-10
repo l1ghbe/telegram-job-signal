@@ -13,7 +13,9 @@ def create(root, rows):
     return cid
 
 
-def summary(rows):
+def summary(rows, generic=False):
+    if generic:
+        return "💼 Новых для тебя вакансий: " + str(len(rows)) + "\nОткрой подборку: карточки переключаются в одном сообщении."
     counts = {'React': 0, 'Angular': 0, 'Fullstack': 0}
     for row in rows:
         job = json.loads(row['data'])
@@ -37,7 +39,7 @@ def publish(bot, config, sender, entries, message_id=None, error='', collection_
             start_index = len(old)
             combined = list(dict.fromkeys(old + [row['id'] for row in entries]))
             db.execute('UPDATE collections SET jobs=? WHERE id=?', (json.dumps(combined), cid))
-    text = summary(entries) + ('\nНекоторые площадки ещё проверяются. Найденные вакансии уже доступны.' if error else '')
+    text = summary(entries, getattr(bot, 'MULTIUSER', False)) + ('\nНекоторые площадки ещё проверяются. Найденные вакансии уже доступны.' if error else '')
     ui.panel(bot, config, sender, text, overview_buttons(cid, start_index), message_id, key='collection-' + cid, reuse=message_id is not None)
     now = dt.datetime.now(digest.ZONE).isoformat()
     with digest.connect(bot.ROOT) as db:
@@ -60,15 +62,16 @@ def show(bot, config, sender, cid, index, message_id, prefix=''):
     index = min(max(index, 0), len(entries) - 1)
     row = entries[index]
     job = json.loads(row['data'])
-    text = digest.card(job, row['decision'], row['decided_at']) + ('\n\n' + prefix if prefix else '')
+    text = digest.card(job, row['decision'], row['decided_at'], include_metrics=not getattr(bot, 'MULTIUSER', False) or getattr(bot, 'OWNER_DOCUMENTS', False)) + ('\n\n' + prefix if prefix else '')
     text += '\n\n📑 Вакансия ' + str(index + 1) + ' из ' + str(len(entries))
     base = cid + ':' + str(index)
     keys = [[{'text': '↗ Открыть вакансию', 'url': job['url']}],
             [{'text': '✅ Я откликнулся', 'callback_data': 'browse:mark:' + base + ':applied'},
              {'text': '🚫 Не интересно', 'callback_data': 'browse:mark:' + base + ':declined'}]]
-    keys.insert(1, [{'text': 'Улучшить CV', 'callback_data': 'browse:cv:' + base}])
-    keys.insert(2, [{'text': 'Сгенерировать cover letter', 'callback_data': 'browse:cover:' + base}])
-    keys.insert(3, [{'text': 'Почему эта компания / вакансия', 'callback_data': 'browse:why:' + base}])
+    if not getattr(bot, 'MULTIUSER', False) or getattr(bot, 'OWNER_DOCUMENTS', False):
+        keys.insert(1, [{'text': 'Улучшить CV', 'callback_data': 'browse:cv:' + base}])
+        keys.insert(2, [{'text': 'Сгенерировать cover letter', 'callback_data': 'browse:cover:' + base}])
+        keys.insert(3, [{'text': 'Почему эта компания / вакансия', 'callback_data': 'browse:why:' + base}])
     if row['decision'] != 'new':
         keys.append([{'text': 'Снять отметку', 'callback_data': 'browse:mark:' + base + ':new'}])
     nav = []
@@ -79,6 +82,8 @@ def show(bot, config, sender, cid, index, message_id, prefix=''):
     if nav:
         keys.append(nav)
     keys.append([{'text': '👀 Непросмотренные', 'callback_data': 'feed:unseen'}])
+    if getattr(bot, 'MULTIUSER', False):
+        keys.append([{'text': '⚙️ Параметры поиска', 'callback_data': 'settings:home'}])
     keys.append([{'text': 'К списку', 'callback_data': 'feed:list:0'}])
     ui.panel(bot, config, sender, text, {'inline_keyboard': keys}, message_id, key='collection-' + cid)
     with digest.connect(bot.ROOT) as db:
@@ -126,6 +131,9 @@ def callback(bot, config, sender, action, message_id):
 def unseen(bot, config, sender, message_id=None):
     with digest.connect(bot.ROOT) as db:
         entries = db.execute("SELECT * FROM vacancies WHERE viewed_at IS NULL AND decision='new' ORDER BY first_seen DESC,id").fetchall()
+    if getattr(bot, 'SEARCH_PROFILE', None):
+        import search_match
+        entries = [r for r in entries if search_match.matches(json.loads(r['data']), bot.SEARCH_PROFILE)]
     if not entries:
         return ui.panel(bot, config, sender, 'Все сохранённые вакансии уже просмотрены. Новые появятся здесь после автоматической проверки.', digest.HOME, message_id, key='feed', reuse=message_id is not None)
     cid = create(bot.ROOT, entries)

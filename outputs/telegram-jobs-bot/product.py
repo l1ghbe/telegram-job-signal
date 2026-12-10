@@ -1,0 +1,315 @@
+"""Multi-user polling runtime. One token, private per-user settings and inboxes."""
+import argparse
+import concurrent.futures
+import datetime as dt
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+
+import bot as legacy
+import browsing
+import digest
+import discovery
+import profiles
+import search_match
+import search_settings
+import ui
+from zoneinfo import ZoneInfo
+
+KEYBOARD = {'keyboard': [[{'text': 'Вакансии'}, {'text': 'Непросмотренные'}],
+                         [{'text': '⚙️ Параметры поиска'}], [{'text': 'Статус'}, {'text': 'Помощь'}]],
+            'resize_keyboard': True, 'is_persistent': True}
+
+
+class App:
+    def __init__(self, root, token, sender=legacy.api, sources=None):
+        self.store = profiles.Store(root)
+        self.root = Path(root)
+        self.token = token
+        self.sender = sender
+        self.sources = sources if sources is not None else json.loads((Path(__file__).parent / 'job-sources.json').read_text())
+        self.scan_lock = threading.Lock()
+        self.cache_root = self.root / 'public-cache'
+        self.cache_root.mkdir(exist_ok=True, mode=0o700)
+        self.scan_wakeup = threading.Event()
+        self.ack_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix='callback-ack')
+
+    def context(self, uid):
+        record = self.store.ensure(uid)
+        root = self.store.account_root(uid)
+        context = SimpleNamespace(ROOT=root, api=self.sender, formatted=legacy.formatted,
+                                  SEARCH_PROFILE=record['preferences'], MULTIUSER=True,
+                                  CONTROL=root / '.control.json', OUTBOX=root / 'work/telegram-outbox')
+        marker = self.root / '.owner-migrated'
+        if marker.exists() and marker.read_text().strip() == str(uid):
+            context.OUTBOX = legacy.OUTBOX
+            context.OWNER_DOCUMENTS = record['cv'] is None
+        return context, dict(token=self.token, chat_id=uid)
+
+    def safe_ack(self, query_id):
+        try:
+            self.sender(self.token, 'answerCallbackQuery', callback_query_id=query_id)
+        except Exception:
+            pass
+
+    def status(self, uid, message_id=None):
+        ctx, config = self.context(uid)
+        record = self.store.get(uid)
+        with digest.connect(ctx.ROOT) as db:
+            row = db.execute("SELECT value FROM meta WHERE key='profile-scan'").fetchone()
+            stats = json.loads(row['value']) if row else None
+            attempt_error = db.execute("SELECT value FROM meta WHERE key='profile-scan-error'").fetchone()
+            last_new = db.execute("SELECT value FROM meta WHERE key='profile-last-new'").fetchone()
+            complete = db.execute("SELECT value FROM meta WHERE key='profile-last-complete'").fetchone()
+            total = db.execute('SELECT count(*) FROM vacancies').fetchone()[0]
+        text = '🟢 БОТ НА СВЯЗИ\n\n' + ('Рассылка на паузе.' if record['preferences']['paused'] else 'Рассылка включена. Проверки примерно каждые 5 минут; длительная проверка может занять больше времени.')
+        if stats:
+            text += '\nПоследняя проверка (UTC): ' + stats['checked_at'][:19].replace('T', ' ')
+            text += '\nИсточники: ' + str(stats['sources_ok']) + '/' + str(stats['sources_total'])
+            text += '\nНайдено объявлений: ' + str(stats['candidates']) + '\nПодошло: ' + str(stats['matches']) + '\nНовых для тебя: ' + str(stats.get('new', 0))
+            text += '\nОжидают подробной проверки: ' + str(stats['detail_remaining'])
+            text += '\n' + ('Некоторые источники ещё не проверены полностью. Повторю автоматически.' if stats['errors'] else 'Проверка подключённых источников завершена без ошибок.')
+        else:
+            text += '\nПо этому профилю проверка ещё не завершалась.'
+        if attempt_error:
+            text += '\nПоследняя попытка прервана; повторю проверку. Предыдущий результат выше не доказывает отсутствие новых вакансий.'
+        if complete:
+            text += '\nПоследняя полная проверка (UTC): ' + complete['value'][:19].replace('T', ' ')
+        if last_new:
+            text += '\nПоследняя новая вакансия (UTC): ' + last_new['value'][:19].replace('T', ' ')
+        text += '\nВсего сохранено: ' + str(total)
+        text += '\n\nИсточники: настроенные ATS работодателей, Just Join IT, No Fluff Jobs. Это не весь рынок. Для фоновой работы сервер должен быть включён и подключён к интернету.'
+        return ui.panel(ctx, config, self.sender, text, digest.HOME, message_id, key='status', reuse=message_id is not None)
+
+    def handle(self, update):
+        query = update.get('callback_query')
+        msg = query.get('message', {}) if query else update.get('message', {})
+        owner = query.get('from', {}) if query else msg.get('from', {})
+        uid = owner.get('id')
+        # No group profiles, forwarded author IDs or callback-provided user IDs.
+        if msg.get('chat', {}).get('type') != 'private' or msg['chat'].get('id') != uid:
+            return
+        profiles.user_id(uid)
+        ctx, config = self.context(uid)
+        mid = msg.get('message_id') if query else None
+        if query:
+            self.ack_pool.submit(self.safe_ack, query['id'])
+            action = query.get('data', '')
+            if action.startswith('settings:'):
+                result = search_settings.callback(ctx, config, self.sender, self.store, uid, action, mid)
+                self.scan_wakeup.set()
+                return result
+            if action.startswith(('browse:docs:', 'browse:cv:', 'browse:cover:', 'browse:why:')):
+                # Only the migrated owner may use their own historical facts until uploading a new CV.
+                if getattr(ctx, 'OWNER_DOCUMENTS', False):
+                    return browsing.callback(ctx, config, self.sender, action, mid)
+                return ui.panel(ctx, config, self.sender, 'Персональная генерация документов появится после подключения анализа твоего CV. Загрузить или скачать исходное CV можно в параметрах поиска.', search_settings.BACK, mid, key='feed')
+            if action.startswith('browse:'):
+                return browsing.callback(ctx, config, self.sender, action, mid)
+            if action.startswith('feed:mark:'):
+                return digest.mark(ctx, config, self.sender, action, mid)
+            if action.startswith(('feed:list:', 'feed:job:', 'feed:filter:')) or action == 'feed:unseen':
+                return digest.show(ctx, config, self.sender, action, mid)
+            if action == 'feed:more':
+                return browsing.unseen(ctx, config, self.sender, mid)
+            if action in ('home:status', 'repair:check', 'repair:restart'):
+                return self.status(uid, mid)
+            return search_settings.show(ctx, config, self.sender, self.store, uid, mid)
+        text = msg.get('text', '').strip()
+        command = text.split()[0].split('@')[0].lower() if text else ''
+        if command in ('/start', '/settings') or text in ('Параметры поиска', '⚙️ Параметры поиска'):
+            self.store.set_pending(uid, None)
+            if command == '/start':
+                self.sender(self.token, 'sendMessage', chat_id=uid,
+                            text='Привет! Укажи названия вакансий и параметры поиска, затем включи рассылку. Твой профиль и история отделены от других пользователей.', reply_markup=KEYBOARD)
+            return search_settings.show(ctx, config, self.sender, self.store, uid)
+        if command == '/stop':
+            self.store.update(uid, paused=True)
+            self.store.set_pending(uid, None)
+            return self.sender(self.token, 'sendMessage', chat_id=uid, text='Твоя рассылка приостановлена. Включить снова можно в параметрах поиска.', reply_markup=KEYBOARD)
+        if text in ('Вакансии', 'Непросмотренные', 'Статус', 'Помощь') or command in ('/vacancies', '/more', '/status', '/help'):
+            self.store.set_pending(uid, None)
+        elif search_settings.message(ctx, config, self.sender, self.store, uid, msg):
+            self.scan_wakeup.set()
+            return
+        if command == '/status' or text == 'Статус':
+            return self.status(uid)
+        if command == '/vacancies' or text == 'Вакансии':
+            return digest.show(ctx, config, self.sender, 'feed:list:0')
+        if command == '/more' or text in ('Непросмотренные', 'Ещё 5 вакансий'):
+            return browsing.unseen(ctx, config, self.sender)
+        return self.sender(self.token, 'sendMessage', chat_id=uid, text='«Параметры поиска» — твои роли, договор, география, зарплата и CV.\n«Непросмотренные» — карточки, которые ты ещё не открывал.\n/stop приостанавливает только твою рассылку. /cancel отменяет ввод.\nСейчас бот ищет в подключённых IT-источниках; отклики отправляешь самостоятельно.', reply_markup=KEYBOARD)
+
+    def scan_user(self, uid):
+        r = self.store.get(uid)
+        p = r['preferences']
+        if p['paused'] or not profiles.ready(p):
+            return
+        ctx, config = self.context(uid)
+        with digest.connect(ctx.ROOT) as db:
+            previous = db.execute("SELECT value FROM meta WHERE key='scan-revision'").fetchone()
+            if not previous or int(previous['value']) != r['revision']:
+                db.execute('CREATE TABLE IF NOT EXISTS profile_checks (url TEXT PRIMARY KEY, fingerprint TEXT, retry_at REAL)')
+                db.execute('DELETE FROM profile_checks')
+                db.execute("INSERT OR REPLACE INTO meta VALUES('scan-revision',?)", (str(r['revision']),))
+            latest = db.execute("SELECT value FROM meta WHERE key='scan-at'").fetchone()
+            if previous and int(previous['value']) == r['revision'] and latest and time.time() - float(latest['value']) < 300:
+                return
+            # Bound failing scans too; a chat message must not trigger a retry storm.
+            db.execute("INSERT OR REPLACE INTO meta VALUES('scan-at',?)", (str(time.time()),))
+        jobs, stats = discovery.collect(ctx.ROOT, self.cache_root, self.sources, p)
+        current = self.store.get(uid)
+        if current['revision'] != r['revision'] or current['preferences']['paused']:
+            return
+        new = digest.ingest(ctx.ROOT, dict(id='profile-' + stats['checked_at'], checked_at=stats['checked_at'], jobs=jobs, morning=False, error='', multiuser=True))
+        stats.update(new=new, revision=r['revision'])
+        with digest.connect(ctx.ROOT) as db:
+            db.execute("INSERT OR REPLACE INTO meta VALUES('profile-scan',?)", (json.dumps(stats),))
+            db.execute("DELETE FROM meta WHERE key='profile-scan-error'")
+            if new:
+                db.execute("INSERT OR REPLACE INTO meta VALUES('profile-last-new',?)", (stats['checked_at'],))
+            if not stats['errors']:
+                db.execute("INSERT OR REPLACE INTO meta VALUES('profile-last-complete',?)", (stats['checked_at'],))
+        self.deliver(uid, r['revision'])
+
+    def deliver(self, uid, revision=None):
+        record = self.store.get(uid)
+        if record['preferences']['paused'] or revision is not None and record['revision'] != revision:
+            return
+        p = record['preferences']
+        hour = dt.datetime.now(ZoneInfo(p['timezone'])).hour
+        if not p['delivery_all_day'] and not 8 <= hour < 23:
+            return
+        ctx, config = self.context(uid)
+        with digest.connect(ctx.ROOT) as db:
+            entries = db.execute("SELECT * FROM vacancies WHERE sent_at IS NULL AND decision='new' ORDER BY first_seen DESC,id").fetchall()
+        entries = [r for r in entries if search_match.matches(json.loads(r['data']), record['preferences'])]
+        if entries:
+            browsing.publish(ctx, config, self.sender, entries)
+
+    def scan_once(self):
+        if not self.scan_lock.acquire(blocking=False):
+            return
+        try:
+            for record in self.store.users():
+                try:
+                    # Retry outstanding delivery even if discovery failed last time.
+                    marker = self.root / '.owner-migrated'
+                    if marker.exists() and marker.read_text().strip() == str(record['user_id']):
+                        ctx, _ = self.context(record['user_id'])
+                        try:
+                            digest.import_batches(ctx)
+                        except Exception as error:
+                            print('Owner web queue unavailable:', type(error).__name__, flush=True)
+                    self.deliver(record['user_id'])
+                    self.scan_user(record['user_id'])
+                except Exception as error:
+                    # Logs contain types only, never Telegram tokens, CV references or profiles.
+                    print('Profile scan failed:', type(error).__name__, flush=True)
+                    with digest.connect(self.store.account_root(record['user_id'])) as db:
+                        db.execute("INSERT OR REPLACE INTO meta VALUES('profile-scan-error',?)", (json.dumps(dict(at=profiles.now(), type=type(error).__name__)),))
+        finally:
+            self.scan_lock.release()
+
+    def migrate_owner(self, legacy_root, uid):
+        """Idempotent local migration. Never put the old inbox in a shared database."""
+        marker = self.root / '.owner-migrated'
+        if marker.exists():
+            return
+        self.store.ensure(uid)
+        self.store.update(uid, roles=['Frontend', 'React', 'Angular', 'Fullstack'], countries=['PL'], cities=['Warsaw'],
+                          levels=['mid', 'senior'], technologies=['React', 'Angular'], technology_match='any', excluded=['Sensor Tower'], salary_min=18000, remote_europe=True, via_incubator=True, paused=False)
+        target = self.store.account_root(uid)
+        old = Path(legacy_root) / 'vacancies.sqlite3'
+        if old.exists() and not (target / 'vacancies.sqlite3').exists():
+            source = sqlite3.connect('file:' + str(old) + '?mode=ro', uri=True)
+            destination = sqlite3.connect(target / 'vacancies.sqlite3')
+            try:
+                source.backup(destination)
+            finally:
+                source.close()
+                destination.close()
+        control = Path(legacy_root) / '.control.json'
+        if control.exists() and not (self.root / '.polling.json').exists():
+            offset = json.loads(control.read_text()).get('offset', 0)
+            legacy.save(self.root / '.polling.json', {'offset': offset})
+        marker.write_text(str(uid))
+        os.chmod(marker, 0o600)
+
+
+def main(argv=None, service_root=None):
+    parser = argparse.ArgumentParser(description='Multi-user Telegram Job Signal')
+    parser.add_argument('command', choices=['run', 'once'], nargs='?', default='run')
+    parser.add_argument('--data-dir', type=Path, default=None)
+    parser.add_argument('--migrate-owner', action='store_true')
+    args = parser.parse_args(argv)
+    service_root = Path(service_root or Path(__file__).parent)
+    config_path = service_root / '.config.json'
+    config = json.loads(config_path.read_text()) if config_path.exists() else {}
+    token = os.environ.get('TELEGRAM_BOT_TOKEN') or config.get('token')
+    if not token:
+        raise SystemExit('Set TELEGRAM_BOT_TOKEN or run bot.py setup locally first')
+    root = args.data_dir or Path(os.environ.get('TELEGRAM_JOB_SIGNAL_DATA', str(service_root / 'users-state')))
+    # Lock by bot identity, not user: only one getUpdates consumer for this runtime.
+    lock_path = Path(tempfile.gettempdir()) / ('job-signal-' + str(os.getuid()) + '-' + hashlib.sha256(token.encode()).hexdigest()[:16] + '.lock')
+    with lock_path.open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit('Another multi-user polling process uses this token')
+        app = App(root, token)
+        if args.migrate_owner and config.get('chat_id'):
+            app.migrate_owner(service_root, config['chat_id'])
+        if args.command == 'once':
+            app.scan_once()
+            return
+        legacy.api(token, 'setMyCommands', commands=[dict(command=k, description=v) for k, v in
+            [('settings', 'Параметры поиска и CV'), ('vacancies', 'Сохранённые вакансии'),
+             ('more', 'Непросмотренные'), ('status', 'Результаты проверки'), ('stop', 'Приостановить мою рассылку'), ('help', 'Помощь')]])
+        def maintenance():
+            while True:
+                app.scan_once()
+                app.scan_wakeup.wait(30)
+                app.scan_wakeup.clear()
+        threading.Thread(target=maintenance, name='profile-discovery', daemon=True).start()
+        state_path = root / '.polling.json'
+        state = json.loads(state_path.read_text()) if state_path.exists() else {}
+        backoff = 1
+        while True:
+            try:
+                if (service_root / '.reload-request').exists():
+                    (service_root / '.reload-request').unlink()
+                    os.execv(os.sys.executable, [os.sys.executable, str(service_root / 'bot.py'), 'run'])
+                updates = legacy.api(token, 'getUpdates', offset=state.get('offset', 0), timeout=25,
+                                     allowed_updates=['message', 'callback_query'], limit=100)
+                for update in updates:
+                    try:
+                        app.handle(update)
+                    except Exception as error:
+                        print('User command failed:', type(error).__name__, flush=True)
+                        query = update.get('callback_query')
+                        msg = query.get('message', {}) if query else update.get('message', {})
+                        owner = query.get('from', {}) if query else msg.get('from', {})
+                        uid = owner.get('id')
+                        if msg.get('chat', {}).get('type') == 'private' and uid == msg['chat'].get('id'):
+                            legacy.api(token, 'sendMessage', chat_id=uid, text='Не удалось открыть этот экран. Попробуй /settings или /vacancies; сохранённые данные останутся в профиле.', reply_markup=KEYBOARD)
+                    finally:
+                        state['offset'] = update['update_id'] + 1
+                        legacy.save(state_path, state)
+                legacy.save(root / '.health.json', dict(state='ok', heartbeat_at=profiles.now()))
+                backoff = 1
+            except Exception as error:
+                print('Polling failed:', type(error).__name__, flush=True)
+                time.sleep(backoff)
+                backoff = min(backoff*2, 30)
+
+
+if __name__ == '__main__':
+    main()

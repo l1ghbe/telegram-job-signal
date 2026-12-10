@@ -429,6 +429,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('command', choices=['setup', 'run', 'once', 'preview'])
     args = parser.parse_args()
+    multiuser = ROOT / '.multiuser.json'
+    if args.command in ('run', 'once') and multiuser.exists():
+        options = json.loads(multiuser.read_text())
+        if options.get('enabled'):
+            import product
+            return product.main([args.command] + (['--migrate-owner'] if options.get('migrate_owner') else []), service_root=ROOT)
     OUTBOX.mkdir(parents=True, exist_ok=True)
     if args.command == 'preview':
         for report in sorted(OUTBOX.glob('????-??-??.txt')):

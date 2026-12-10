@@ -1,0 +1,298 @@
+import copy
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+import digest
+import discovery
+import portals
+import product
+import profiles
+import search_match
+import search_settings
+
+
+def prefs(**changes):
+    return dict(copy.deepcopy(profiles.DEFAULT), roles=['Developer'], **changes)
+
+
+class ProfileMatchingTests(unittest.TestCase):
+    def job(self, **changes):
+        return dict(dict(company='Example', role='Senior Python Developer', location='Remote Poland',
+                         format='remote', description='Python English APIs', salary='Unknown', contract='Unknown'), **changes)
+
+    def test_other_profession_junior_country_and_below_owner_floor(self):
+        p = prefs(levels=['junior'], countries=['DE'], salary_min=2000, currency='EUR', include_unknown_salary=False)
+        j = self.job(role='Junior Python Developer', location='Berlin', format='onsite',
+                     salary_ranges=[dict(type='permanent', currency='EUR', period='month', **{'from': 2500, 'to': 3500})])
+        self.assertTrue(search_match.matches(j, p))
+
+    def test_country_remote_is_not_cross_border(self):
+        p = prefs(countries=['PL'], modes=['remote'], remote_europe=True)
+        self.assertFalse(search_match.matches(self.job(location='Remote Germany'), p))
+        self.assertTrue(search_match.matches(self.job(location='Remote Europe'), p))
+        self.assertFalse(search_match.matches(self.job(location='Remote'), p))
+        p['remote_europe'] = False
+        self.assertFalse(search_match.matches(self.job(location='Remote Europe'), p))
+
+    def test_city_only_for_office_and_hybrid(self):
+        p = prefs(cities=['Warsaw'], countries=['PL'])
+        self.assertTrue(search_match.matches(self.job(location='Kraków / remote Poland'), p))
+        self.assertFalse(search_match.matches(self.job(location='Kraków, Poland', format='hybrid'), p))
+        self.assertTrue(search_match.matches(self.job(location='Warszawa (Mazowieckie)', format='office'), p))
+
+    def test_salary_and_contract_must_match_same_variant(self):
+        p = prefs(contracts=['b2b'], salary_min=18000, include_unknown_salary=False)
+        j = self.job(salary_ranges=[dict(type='b2b', currency='PLN', period='month', **{'from': 10000, 'to': 15000}),
+                                   dict(type='permanent', currency='PLN', period='month', **{'from': 18000, 'to': 25000})])
+        self.assertFalse(search_match.matches(j, p))
+        p['contracts'] = ['uop']
+        self.assertTrue(search_match.matches(j, p))
+
+    def test_currency_and_period_not_invented(self):
+        p = prefs(salary_min=18000, include_unknown_salary=False)
+        self.assertFalse(search_match.matches(self.job(salary='100–200 PLN / hour'), p))
+        self.assertFalse(search_match.matches(self.job(salary='80000–100000 EUR / year'), p))
+        self.assertTrue(search_match.matches(self.job(salary='216000–240000 PLN / year'), p))
+        self.assertFalse(search_match.matches(self.job(salary='20000–25000 PLN'), p))
+
+    def test_salary_overlap_and_unknown_policies(self):
+        p = prefs(salary_min=18000, salary_max=22000, include_unknown_salary=False)
+        self.assertTrue(search_match.matches(self.job(salary='21000–25000 PLN / month'), p))
+        self.assertFalse(search_match.matches(self.job(salary='23000–26000 PLN / month'), p))
+        self.assertFalse(search_match.matches(self.job(), p))
+        p['include_unknown_salary'] = True
+        self.assertTrue(search_match.matches(self.job(), p))
+
+    def test_known_other_contract_not_treated_as_unknown(self):
+        p = prefs(contracts=['uz'], include_unknown_contract=True)
+        self.assertFalse(search_match.matches(self.job(contract='B2B'), p))
+        self.assertTrue(search_match.matches(self.job(contract='umowa zlecenie'), p))
+        p['include_unknown_contract'] = False
+        self.assertFalse(search_match.matches(self.job(), p))
+
+    def test_multiple_roles_technologies_and_excluded_companies(self):
+        p = dict(copy.deepcopy(profiles.DEFAULT), roles=['Python Developer', 'QA'], technologies=['Python', 'API'])
+        self.assertTrue(search_match.matches(self.job(description='Python API'), p))
+        self.assertFalse(search_match.matches(self.job(description='Python only'), p))
+        p['excluded'] = ['Example']
+        self.assertFalse(search_match.matches(self.job(description='Python API'), p))
+
+    def test_profile_portal_detail_bypasses_owner_filters(self):
+        p = prefs(levels=['junior'], countries=['DE'])
+        j = dict(company='Test', role='Junior Python Developer', location='Berlin', remote=False,
+                 format='office', level='junior', skills=['Python'], salaries=[], url='https://example.test/1',
+                 published_at='', rank_date='', expires=None)
+        html = '<script type="application/ld+json">' + json.dumps(dict(**{'@type': 'JobPosting'}, title=j['role'], description='Python API')) + '</script>'
+        with patch.object(portals, 'read', return_value=html):
+            self.assertIsNotNone(portals.detail('jj', j, Path('.'), p))
+            self.assertIsNone(portals.detail('jj', j, Path('.')))
+
+    def test_generic_ats_keeps_junior_python(self):
+        raw = dict(title='Junior Python Developer', location=dict(name='Berlin, Germany'),
+                   content='Python REST APIs English', absolute_url='https://example.test/job')
+        j = discovery.normalize(dict(kind='greenhouse', company='Example'), raw, Path('.'), prefs(countries=['DE']))
+        self.assertIsNotNone(j)
+        self.assertIsNone(j['published_at'])
+
+
+class ProductTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.sender = Mock(return_value={'message_id': 10})
+        self.app = product.App(self.root, 'fake', sender=self.sender, sources=[])
+
+    def tearDown(self):
+        self.app.ack_pool.shutdown(wait=True)
+        self.temp.cleanup()
+
+    def message(self, uid, text=None, **extra):
+        return dict(update_id=1, message=dict(**{'from': {'id': uid}}, chat=dict(id=uid, type='private'), text=text or '', **extra))
+
+    def callback(self, uid, action):
+        return dict(update_id=1, callback_query=dict(id='q', **{'from': {'id': uid}}, data=action,
+                    message=dict(message_id=10, chat=dict(id=uid, type='private'))))
+
+    def test_onboarding_two_users_separate_and_persistent(self):
+        self.app.handle(self.message(101, '/start'))
+        self.app.handle(self.message(202, '/start'))
+        self.app.handle(self.callback(101, 'settings:edit:roles'))
+        self.app.handle(self.message(101, 'Python Developer, QA'))
+        self.assertEqual(self.app.store.get(101)['preferences']['roles'], ['Python Developer', 'QA'])
+        self.assertEqual(self.app.store.get(202)['preferences']['roles'], [])
+        self.assertEqual(profiles.Store(self.root).get(101)['preferences']['roles'], ['Python Developer', 'QA'])
+        self.assertTrue(self.app.store.get(101)['preferences']['paused'])
+
+    def test_settings_multiple_contracts_and_modes(self):
+        self.app.handle(self.message(101, '/start'))
+        for action in ('settings:toggle:contracts:uop', 'settings:toggle:contracts:uz', 'settings:toggle:modes:remote'):
+            self.app.handle(self.callback(101, action))
+        p = self.app.store.get(101)['preferences']
+        self.assertEqual(p['contracts'], ['uop', 'uz'])
+        self.assertEqual(p['modes'], ['remote'])
+
+    def test_invalid_range_keeps_old_value_and_pending(self):
+        self.app.store.ensure(101)
+        self.app.store.update(101, salary_min=18000)
+        self.app.handle(self.callback(101, 'settings:edit:salary_max'))
+        self.app.handle(self.message(101, '12000'))
+        self.assertIsNone(self.app.store.get(101)['preferences']['salary_max'])
+        self.assertEqual(self.app.store.get(101)['pending'], 'salary_max')
+        self.app.handle(self.message(101, '24000'))
+        self.assertEqual(self.app.store.get(101)['preferences']['salary_max'], 24000)
+
+    def test_pause_one_user_never_stops_others(self):
+        for uid in (101, 202):
+            self.app.store.ensure(uid)
+            self.app.store.update(uid, roles=['Developer'], paused=False)
+        self.app.handle(self.message(101, '/stop'))
+        self.assertTrue(self.app.store.get(101)['preferences']['paused'])
+        self.assertFalse(self.app.store.get(202)['preferences']['paused'])
+
+    def test_start_search_requires_roles(self):
+        self.app.handle(self.message(101, '/start'))
+        self.app.handle(self.callback(101, 'settings:pause'))
+        self.assertTrue(self.app.store.get(101)['preferences']['paused'])
+
+    def test_groups_and_spoofed_owner_rejected(self):
+        update = self.message(101, '/start')
+        update['message']['chat']['type'] = 'group'
+        self.app.handle(update)
+        self.assertEqual(self.app.store.users(), [])
+        update['message']['chat']['type'] = 'private'
+        update['message']['chat']['id'] = 202
+        self.app.handle(update)
+        self.assertEqual(self.app.store.users(), [])
+
+    def test_cv_private_retrieval_replacement_and_no_other_user_id(self):
+        doc = dict(file_id='private-101', file_name='CV.pdf', mime_type='application/pdf', file_size=100)
+        self.app.handle(self.message(101, document=doc))
+        self.app.handle(self.message(202, '/start'))
+        self.app.handle(self.callback(202, 'settings:download'))
+        self.assertFalse(any(c.args[1] == 'sendDocument' for c in self.sender.call_args_list))
+        self.app.handle(self.callback(101, 'settings:download'))
+        sent = [c for c in self.sender.call_args_list if c.args[1] == 'sendDocument'][-1]
+        self.assertEqual(sent.kwargs['chat_id'], 101)
+        self.assertEqual(sent.kwargs['document'], 'private-101')
+        doc.update(file_id='new-private-101', file_name='new-CV.pdf')
+        self.app.handle(self.message(101, document=doc))
+        self.assertEqual(self.app.store.get(101)['cv']['file_id'], 'new-private-101')
+        self.assertIsNone(self.app.store.get(202)['cv'])
+
+    def test_bad_cv_keeps_previous(self):
+        self.app.handle(self.message(101, document=dict(file_id='cv', file_name='CV.pdf', mime_type='application/pdf', file_size=100)))
+        for name, size in [('CV.exe', 100), ('CV.pdf', 20*1024*1024)]:
+            self.app.handle(self.message(101, document=dict(file_id='bad', file_name=name, mime_type='application/pdf', file_size=size)))
+        self.assertEqual(self.app.store.get(101)['cv']['file_id'], 'cv')
+
+    def test_user_paths_and_settings_callbacks_cannot_escape(self):
+        for uid in ('../202', -1, True, 0):
+            with self.assertRaises(ValueError):
+                self.app.store.account_root(uid)
+        self.app.store.ensure(101)
+        with self.assertRaises(ValueError):
+            self.app.handle(self.callback(101, 'settings:edit:202'))
+
+    def test_collection_callback_other_user_cannot_read_card(self):
+        a, config = self.app.context(101)
+        b, _ = self.app.context(202)
+        digest.ingest(a.ROOT, dict(id='seed', checked_at=profiles.now(), jobs=[dict(company='PrivateCompany', role='Developer', url='https://example.test/secret', location='Poland')]))
+        import browsing
+        with digest.connect(a.ROOT) as db:
+            cid = browsing.create(a.ROOT, db.execute('SELECT * FROM vacancies').fetchall())
+        with self.assertRaises(ValueError):
+            self.app.handle(self.callback(202, 'browse:open:' + cid + ':0'))
+        self.assertFalse(any('PrivateCompany' in c.kwargs.get('text', '') for c in self.sender.call_args_list))
+
+    def test_old_document_button_never_uses_owner_cv(self):
+        with patch('application_docs.request') as request:
+            self.app.handle(self.callback(101, 'browse:cv:oldcollection:0'))
+            request.assert_not_called()
+
+    def test_scanning_profiles_changes_real_results_and_dedup_is_per_user(self):
+        for uid in (101, 202):
+            self.app.store.ensure(uid)
+            self.app.store.update(uid, roles=['Python'], paused=False, delivery_all_day=True)
+        jobs = [dict(company='Example', role='Python Developer', location='Remote Poland', format='remote', url='https://example.test/1')]
+        def result(*args):
+            return jobs, dict(sources_ok=1, sources_total=1, candidates=5, detail_checked=1, matches=1,
+                              detail_remaining=0, errors=[], checked_at=profiles.now())
+        with patch.object(discovery, 'collect', side_effect=result) as collect:
+            self.app.scan_once()
+        self.assertEqual(collect.call_count, 2)
+        for uid in (101, 202):
+            with digest.connect(self.app.store.account_root(uid)) as db:
+                self.assertEqual(db.execute('SELECT count(*) FROM vacancies').fetchone()[0], 1)
+        notified = [c.kwargs['chat_id'] for c in self.sender.call_args_list if 'Нов' in c.kwargs.get('text', '')]
+        self.assertEqual(sorted(notified), [101, 202])
+
+    def test_changed_profile_discards_inflight_search(self):
+        self.app.store.ensure(101)
+        self.app.store.update(101, roles=['Python'], paused=False, delivery_all_day=True)
+        def result(*args):
+            self.app.store.update(101, roles=['Java'])
+            return [dict(company='Example', role='Python Developer', url='https://example.test/1', location='Poland')], dict(checked_at=profiles.now())
+        with patch.object(discovery, 'collect', side_effect=result):
+            self.app.scan_user(101)
+        with digest.connect(self.app.store.account_root(101)) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM vacancies').fetchone()[0], 0)
+
+    def test_owner_migration_once_keeps_history_and_later_settings(self):
+        old = self.root / 'old'
+        old.mkdir()
+        digest.ingest(old, dict(id='old', checked_at=profiles.now(), jobs=[dict(company='Owner', role='React', url='https://example.test/1', location='Warsaw')]))
+        self.app.migrate_owner(old, 101)
+        self.app.store.update(101, roles=['Java'])
+        self.app.migrate_owner(old, 101)
+        self.assertEqual(self.app.store.get(101)['preferences']['roles'], ['Java'])
+        with digest.connect(self.app.store.account_root(101)) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM vacancies').fetchone()[0], 1)
+        with digest.connect(self.app.store.account_root(202)) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM vacancies').fetchone()[0], 0)
+
+
+class ProfileEdgeTests(unittest.TestCase):
+    def test_role_spelling_and_any_technology(self):
+        p = dict(copy.deepcopy(profiles.DEFAULT), roles=['Frontend'], technologies=['React', 'Angular'], technology_match='any')
+        j = dict(role='Senior Front-end Engineer', company='Example', location='Warsaw', description='React TypeScript')
+        self.assertTrue(search_match.matches(j, p))
+        p['technology_match'] = 'all'
+        self.assertFalse(search_match.matches(j, p))
+
+    def test_unknown_policies_without_salary_bounds(self):
+        p = prefs(include_unknown_salary=False)
+        j = dict(role='Developer', company='Example', location='Warsaw')
+        self.assertFalse(search_match.matches(j, p))
+        j['salary'] = '18000–25000 PLN / month'
+        self.assertTrue(search_match.matches(j, p))
+        p['include_unknown_contract'] = False
+        self.assertFalse(search_match.matches(j, p))
+        j['contract'] = 'UoP'
+        self.assertTrue(search_match.matches(j, p))
+
+    def test_invalid_country_and_nonfinite_salary_are_rejected(self):
+        p = prefs(countries=['ZZ'])
+        with self.assertRaises(ValueError):
+            profiles.validate(p)
+        with self.assertRaises(ValueError):
+            profiles.validate(prefs(salary_min=float('nan')))
+        self.assertEqual(profiles.parse_text('countries', 'Польша, DE, Poland')['countries'], ['PL', 'DE'])
+
+    def test_known_bad_salary_not_rescued_by_unknown_other_bound(self):
+        p = prefs(salary_min=18000, salary_max=25000, include_unknown_salary=True)
+        j = dict(role='Developer', company='Example', location='Warsaw',
+                 salary_ranges=[dict(type='b2b', currency='PLN', period='month', to=12000)])
+        self.assertFalse(search_match.matches(j, p))
+
+    def test_product_cards_do_not_read_another_persons_cv(self):
+        with patch('builtins.__import__', wraps=__import__) as importer:
+            text = digest.card(dict(company='Example', role='Developer', location='Poland', url='https://example.test/1'), include_metrics=False)
+            self.assertFalse(any(c.args[0] == 'application_docs' for c in importer.call_args_list))
+            self.assertNotIn('ATS', text)
+
+
+if __name__ == '__main__':
+    unittest.main()

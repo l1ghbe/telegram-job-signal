@@ -17,9 +17,10 @@ MORE_LOCK = threading.Lock()
 KEYBOARD = {'keyboard': [[{'text': 'Вакансии'}, {'text': 'Статус'}],
                          [{'text': 'Непросмотренные'}],
                          [{'text': 'Проверить бота'}],
+                         [{'text': '⚙️ Параметры поиска'}],
                          [{'text': 'Помощь'}, {'text': 'Выключить бота'}]],
             'resize_keyboard': True, 'is_persistent': True}
-HOME = {'inline_keyboard': [[{'text': '💼 Вакансии', 'callback_data': 'feed:list:0'},
+HOME = {'inline_keyboard': [[{'text': '⚙️ Параметры поиска', 'callback_data': 'settings:home'}],[{'text': '💼 Вакансии', 'callback_data': 'feed:list:0'},
                             {'text': '🟢 Статус', 'callback_data': 'home:status'}],
                            [{'text': '👀 Непросмотренные', 'callback_data': 'feed:unseen'}],
                            [{'text': '🛠 Проверить бота', 'callback_data': 'repair:check'}],
@@ -148,7 +149,7 @@ def ingest(root, batch):
         blocked_path = root / 'company-blocklist.json'
         blocked = {' '.join(x.casefold().split()) for x in json.loads(blocked_path.read_text())} if blocked_path.exists() else set()
         for job in batch.get('jobs', []):
-            if ' '.join(job['company'].casefold().split()) in blocked or 'sensor tower' in job['company'].casefold():
+            if ' '.join(job['company'].casefold().split()) in blocked or (not batch.get('multiuser') and 'sensor tower' in job['company'].casefold()):
                 continue
             if job_key(job) in known:
                 continue
@@ -170,10 +171,13 @@ def ingest(root, batch):
 LABELS = {'new': '🆕 Не отмечено', 'applied': '✅ Откликнулся', 'declined': '🚫 Не интересно'}
 
 
-def card(job, decision='new', decided_at=None):
+def card(job, decision='new', decided_at=None, include_metrics=True):
     try:
-        import application_docs
-        metrics = application_docs.card_metrics(job)
+        if include_metrics:
+            import application_docs
+            metrics = application_docs.card_metrics(job)
+        else:
+            metrics = ''
     except (OSError, ImportError, ValueError):
         metrics = 'ATS-ориентир временно недоступен.'
     published = job.get('published_label') or 'дата публикации не указана'
@@ -356,13 +360,19 @@ def show(bot, config, sender, action, message_id=None):
         with connect(bot.ROOT) as db:
             counts = dict(db.execute('SELECT decision,count(*) FROM vacancies GROUP BY decision').fetchall())
         with connect(bot.ROOT) as db:
-            unseen = db.execute("SELECT count(*) FROM vacancies WHERE viewed_at IS NULL AND decision='new'").fetchone()[0]
+            unseen_rows = db.execute("SELECT * FROM vacancies WHERE viewed_at IS NULL AND decision='new'").fetchall()
+            if getattr(bot, 'SEARCH_PROFILE', None):
+                import search_match
+                unseen_rows = [r for r in unseen_rows if search_match.matches(json.loads(r['data']), bot.SEARCH_PROFILE)]
+            unseen = len(unseen_rows)
         text = '💼 ВАКАНСИИ\n\nВыбери, какие вакансии показать:'
         markup = {'inline_keyboard': [
             [{'text': '👀 Непросмотренные · ' + str(unseen), 'callback_data': 'feed:unseen'}],
             [{'text': '💼 Все · ' + str(sum(counts.values())), 'callback_data': 'feed:filter:all:0'}],
             [{'text': '✅ Откликнулся · ' + str(counts.get('applied', 0)), 'callback_data': 'feed:filter:applied:0'}],
             [{'text': '🚫 Отклонил · ' + str(counts.get('declined', 0)), 'callback_data': 'feed:filter:declined:0'}]]}
+        if getattr(bot, 'MULTIUSER', False):
+            markup['inline_keyboard'].append([{'text': '⚙️ Параметры поиска', 'callback_data': 'settings:home'}])
     elif action.startswith('feed:filter:'):
         parts = action.split(':')
         selected, page = parts[2], max(0, int(parts[3]))
