@@ -1,0 +1,245 @@
+{
+  "snapshot_date": "2026-12-10",
+  "files": [
+    {
+      "path": "outputs/telegram-jobs-bot/application_docs.py",
+      "origin": "bot-source",
+      "sha256": "5496b352a0b3773c404fb14d2d7c4bb7ed9d0d1a5cb27c2ae6f8e0c2f6e02be9"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/test_browser_settings.py",
+      "origin": "bot-source",
+      "sha256": "6381be18d6d75ce731a97c6b7a95dcd9173002aebaa00827e611b7355bcef6c1"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/motivation.py",
+      "origin": "bot-source",
+      "sha256": "65d34ad7a6ed62ff329360ff1fcfedcc2080560f00cabd3b9605c04b602b1bea"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/digest.py",
+      "origin": "bot-source",
+      "sha256": "425808fe3d7a70392f2d9d4c58943a3d6b3fbadeb7bd2b2e6944c41456eb23e4"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/worker.py",
+      "origin": "bot-source",
+      "sha256": "4cbef4f76d13a9ee03293ce9bd8aa90a281e01edfbf67d49dac81b06fd1c0a03"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/test_diagnostics.py",
+      "origin": "bot-source",
+      "sha256": "088fa44fb311018a65a1cd41562509163c65a5bbdbca63259ef5490903947d09"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/NOTIFICATIONS.md",
+      "origin": "bot-source",
+      "sha256": "88fa0e57a2dbcdb431a135822c34917dbb5140cef6c290b7810fbd185ed981d6"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/test_vacancy_filters.py",
+      "origin": "bot-source",
+      "sha256": "207877f86f178e58fa76bb514cb2a8f637ec407062664158d028278947edb5c4"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/test_collection_coverage.py",
+      "origin": "bot-source",
+      "sha256": "9a8f5102614d16f5b3f1e3240ae674234b3ccd924dc2f746d59cd8dc714f0ae6"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/rescue.py",
+      "origin": "bot-source",
+      "sha256": "38456b11ed6dc0821cbc989082cb5f955b141183be9c7cfaa4e0ab3ff64fcb86"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/ui.py",
+      "origin": "bot-source",
+      "sha256": "7a3c3757ea534311436b36290e2b391736e3da2085eef1dfba415353d1eb0c5c"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/diagnostics.py",
+      "origin": "bot-source",
+      "sha256": "8db9f142f718d4c8813e6136327caca2d828e732c68846a13fcc3d0aa20394d9"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/cancellation.py",
+      "origin": "bot-source",
+      "sha256": "41d191857a83ed47f4a79d53c4b64287584da315e203b53107b3b19a650568e7"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/collector.py",
+      "origin": "bot-source",
+      "sha256": "901e5e9c5676467e425a694b4304c13c96849e0cdb9ec75d29f591fc670808f2"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/test_network_retries.py",
+      "origin": "bot-source",
+      "sha256": "660af5138b1d886612813005eb03f558211a9d47fb6a8f394fc1b13fcf7e15c3"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/test_ui.py",
+      "origin": "bot-source",
+      "sha256": "3102766932a9d087bb73a7249f20e48e098bfa5390c088eae6979bb4100babe1"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/review.py",
+      "origin": "bot-source",
+      "sha256": "360f96256ef3cd505afc96056272de717bac87ef6422babc8f4f1c1093e1e0e8"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/test_progress.py",
+      "origin": "bot-source",
+      "sha256": "90e356f02c48fc57d55daefd96d66cef4039d9ad413af6cf6a79e6dd9beb3404"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/README.md",
+      "origin": "bot-source",
+      "sha256": "76ac2f06fd6b8fbacb92f726d9ac0f5a7d158049b24f1dd3c0b269f9bbb649d1"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/test_digest.py",
+      "origin": "bot-source",
+      "sha256": "e2074bcd17a37448b09fd6e831a1d1b219a9ec64467aead827545c489bad30cd"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/test_cancellation.py",
+      "origin": "bot-source",
+      "sha256": "a4f53b1680dc058aeeaa19c6b2d317d7bc860c41e20e17f85257a07ec4e4f6e6"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/bot.py",
+      "origin": "bot-source",
+      "sha256": "d15a2fb568bdb64bc980e9f1193193c4fb4ca1d340e539a079f9c38162d8046c"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/test_tracker.py",
+      "origin": "bot-source",
+      "sha256": "f642be99eb3e14c3fdc0525bd95ea0bcdadb0108ea759ecdfa015d79e8235a40"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/test_browsing.py",
+      "origin": "bot-source",
+      "sha256": "7798f6923b5267eb9f8c905af05c8a3bdad968dee63a246b04bfa29765777713"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/job-sources.json",
+      "origin": "bot-source",
+      "sha256": "3c3d8fb831dd89ddf771b8b9fe00a1a6f462e72fbc1d4cbac426333876e4b909"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/test_commands.py",
+      "origin": "bot-source",
+      "sha256": "092ee81949bf1cb51b9411a4f72a8ebb49f7362dcf80a4ea5bd8e95ec0d93a96"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/test_rescue.py",
+      "origin": "bot-source",
+      "sha256": "d1eb4517d4bc065bcd8a149dfc82291a290779c2648219eb989b08b9f8a56559"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/tracker.py",
+      "origin": "bot-source",
+      "sha256": "042086465c62a3e6d4bb3c23f110ce05ad95dd9c76bf483f4f6edf92e3752a9e"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/portals.py",
+      "origin": "bot-source",
+      "sha256": "ee987a973eb6f94a46cb55bade64f298a501d051e8a26ac82c15cc107fc1f921"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/browser_settings.py",
+      "origin": "bot-source",
+      "sha256": "b6e12ed28d87a0a01f8dc169c8a77a1dd52133d9af4e48a604286d81e9c72b43"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/test_application_docs.py",
+      "origin": "bot-source",
+      "sha256": "d583578105b4c35d0ea0cbd5cd64e7b2f8f76425cf11ee4081d9285a5f83a826"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/progress.py",
+      "origin": "bot-source",
+      "sha256": "28a94e63f20454d2743bb5c4094b638380d3034d643544f1eea376fde8e36943"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/browsing.py",
+      "origin": "bot-source",
+      "sha256": "b355bf34c23d1a4ec23dbd567bec315ece8772b724e26108e66ab55cfd890351"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/browser_preflight.py",
+      "origin": "bot-source",
+      "sha256": "8702006199bd6aba5b534ee1e463e0bb928e6bd3075ac468da905263a659e10d"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/test_decisions.py",
+      "origin": "bot-source",
+      "sha256": "cf949bb7527ad6f36a52f5238e82a1ac9b6be0550e454076e89ee2396fc89767"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/install_service.py",
+      "origin": "bot-source",
+      "sha256": "e23813cd8a4857da72c00f9d821cc3469fcf863612406d691dedd8165eebe901"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/test_portals.py",
+      "origin": "bot-source",
+      "sha256": "8b5f7a7f645e64c258b4fe2ad0784d63f633a8241867489ef1c4a5d9673ac4de"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/test_review.py",
+      "origin": "bot-source",
+      "sha256": "fd91cacfebeb16dce64e14fed94fbcfb2a3e12c57ec1745ce516749dcb496d81"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/fixtures/jj-detail.html",
+      "origin": "test-fixture",
+      "sha256": "74bdb2c17689d01a59e251d2a85a69eb1eb90305839503714f07f27810b0df3d"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/fixtures/nfj-list.html",
+      "origin": "test-fixture",
+      "sha256": "f11e58088d6eb5f8c830b3611a44cfac937d269cff992b08937cb83b72afb18e"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/fixtures/nfj-detail.html",
+      "origin": "test-fixture",
+      "sha256": "571dcd23ae13014b0a5645074525194cd326c02eca2fe32be96e73a72c71fe49"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/fixtures/jj-list.html",
+      "origin": "test-fixture",
+      "sha256": "58a0bef68fe10ac12b9734898d403446a198fdaece5e3b47c1df2c92719188b1"
+    },
+    {
+      "path": "work/application-documents/render.py",
+      "origin": "document-source",
+      "sha256": "2d18f5b2b8168a6c0d2dcb4e837f4c992c57d47ef8331578208076bdb19e0243"
+    },
+    {
+      "path": "work/application-documents/matching.py",
+      "origin": "document-source",
+      "sha256": "c482c3cacaf53b7f9536c4a4085f2ca3c26a31dc08345fd208558dceaae6e139"
+    },
+    {
+      "path": "outputs/telegram-jobs-bot/matching.py",
+      "origin": "running-service",
+      "sha256": "c482c3cacaf53b7f9536c4a4085f2ca3c26a31dc08345fd208558dceaae6e139"
+    },
+    {
+      "path": "snapshot/runtime-overrides/diagnostics.py",
+      "origin": "running-service-override",
+      "sha256": "5fcffe2ecb6f74be3ce1b65bd3c2df1e260c8d431af851b8ebe15e38675f2eaf"
+    },
+    {
+      "path": "snapshot/runtime-overrides/review.py",
+      "origin": "running-service-override",
+      "sha256": "a15d759af1c048b6216ec20f6c501bf378293f777ab349b0a700866b886b730f"
+    },
+    {
+      "path": "docs/search-instructions.md",
+      "origin": "scheduled-search-rules",
+      "sha256": "fc59ea5b249262a0eecccf510267036235d067e1aa1deb56b62e641bd9a8f94f"
+    }
+  ]
+}

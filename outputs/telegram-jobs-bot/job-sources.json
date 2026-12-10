@@ -1,0 +1,72 @@
+[
+  {
+    "kind": "greenhouse",
+    "slug": "boxinc",
+    "company": "Box"
+  },
+  {
+    "kind": "greenhouse",
+    "slug": "hellofresh",
+    "company": "HelloFresh"
+  },
+  {
+    "kind": "greenhouse",
+    "slug": "wpp",
+    "company": "WPP"
+  },
+  {
+    "kind": "greenhouse",
+    "slug": "affirm",
+    "company": "Affirm"
+  },
+  {
+    "kind": "greenhouse",
+    "slug": "pandadoc",
+    "company": "PandaDoc"
+  },
+  {
+    "kind": "greenhouse",
+    "slug": "sumup",
+    "company": "SumUp"
+  },
+  {
+    "kind": "greenhouse",
+    "slug": "datadog",
+    "company": "Datadog"
+  },
+  {
+    "kind": "greenhouse",
+    "slug": "vonage",
+    "company": "Vonage"
+  },
+  {
+    "kind": "smartrecruiters",
+    "slug": "InPost",
+    "company": "InPost"
+  },
+  {
+    "kind": "smartrecruiters",
+    "slug": "Allegro",
+    "company": "Allegro"
+  },
+  {
+    "kind": "smartrecruiters",
+    "slug": "CDPROJEKTRED",
+    "company": "CDPROJEKTRED"
+  },
+  {
+    "kind": "smartrecruiters",
+    "slug": "EcoVadis",
+    "company": "EcoVadis"
+  },
+  {
+    "kind": "smartrecruiters",
+    "slug": "Nexthink",
+    "company": "Nexthink"
+  },
+  {
+    "kind": "smartrecruiters",
+    "slug": "Sportradar",
+    "company": "Sportradar"
+  }
+]
