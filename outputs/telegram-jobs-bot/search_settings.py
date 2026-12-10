@@ -59,6 +59,8 @@ def summary(record):
 def show(bot, config, sender, store, uid, message_id=None):
     check_owner(bot, config, uid)
     r = store.ensure(uid)
+    if not r['cv'] and getattr(bot, 'CV_META', None):
+        r = dict(r, cv=bot.CV_META)
     p = r['preferences']
     buttons = [
         [('Названия вакансий', 'edit:roles')],
@@ -140,6 +142,7 @@ def callback(bot, config, sender, store, uid, action, message_id=None):
         store.update(uid, paused=not p['paused'])
     elif sub == 'cv':
         r = store.get(uid)
+        display_cv = r['cv'] or getattr(bot, 'CV_META', None)
         store.set_pending(uid, 'cv')
         keys = []
         if r['cv']:
@@ -147,9 +150,10 @@ def callback(bot, config, sender, store, uid, action, message_id=None):
             keys.append([dict(text='Убрать CV из профиля', callback_data='settings:remove_cv')])
         keys += BACK['inline_keyboard']
         import presentation
-        cv_date = presentation.date((r['cv'] or {}).get('uploaded_at'), r['preferences']['timezone'])
+        cv_date = presentation.date((display_cv or {}).get('uploaded_at'), r['preferences']['timezone'])
         cv_stamp = ('\nЗагружено: ' + cv_date) if cv_date else ''
-        return send(bot, config, sender, '📄 МОЁ CV\n\n' + (r['cv']['name'] if r['cv'] else 'Файл ещё не загружен.') + cv_stamp + '\nОтправь документ PDF или DOCX до 200 КБ. Новый файл заменит предыдущий в профиле.\nБот хранит личную ссылку file_id на документ в Telegram; файл доступен только в твоём профиле. Текст CV пока не анализируется автоматически.', {'inline_keyboard': keys}, message_id)
+        origin = '\nCV добавлено вне Telegram. Дата загрузки не зафиксирована; для скачивания в боте нужно загрузить сюда исходный файл.' if display_cv and not r['cv'] else ''
+        return send(bot, config, sender, '📄 МОЁ CV\n\n' + (display_cv['name'] if display_cv else 'Файл ещё не загружен.') + cv_stamp + origin + '\nОтправь документ PDF или DOCX до 200 КБ. Новый файл заменит предыдущий в профиле.\nБот хранит личную ссылку file_id на документ в Telegram; файл доступен только в твоём профиле. Текст новых CV пока не анализируется автоматически.', {'inline_keyboard': keys}, message_id)
     elif sub == 'download':
         cv = store.get(uid)['cv']
         if not cv:
