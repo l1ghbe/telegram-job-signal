@@ -43,27 +43,8 @@ def read(url):
         return data.decode('utf-8',errors='replace')
 
 def description(job):
-    if len(job.get('description',''))>=300: return job['description']
-    url=job['url']; parts=urllib.parse.urlsplit(url)
-    if parts.hostname=='jobs.lever.co':
-        company,jid=parts.path.strip('/').split('/')[:2]
-        data=json.loads(read('https://api.lever.co/v0/postings/'+company+'/'+jid+'?mode=json'))
-        text=data.get('descriptionPlain','')+'\n'+'\n'.join(x.get('content','') for x in data.get('lists',[]))
-    elif parts.hostname=='jobs.ashbyhq.com':
-        board,jid=parts.path.strip('/').split('/')[:2]
-        data=json.loads(read('https://api.ashbyhq.com/posting-api/job-board/'+board))
-        entry=next((x for x in data['jobs'] if x.get('id')==jid),None)
-        if not entry: raise ValueError('Job unavailable on employer board')
-        text=entry.get('descriptionPlain') or entry.get('descriptionHtml','')
-    else:
-        text=read(url)
-    parser=Text();parser.feed(text);plain=' '.join(parser.parts)
-    if len(plain)<300 or any(x in plain.lower() for x in ['job not found','no longer accepting applications','offer expired']):
-        raise ValueError('Full open job description unavailable')
-    # Avoid generating from a navigation-only page or a JS loading placeholder.
-    if not any(x in plain.lower() for x in ['responsibil','requirement','obowiązk','wymaga','ideal candidate','qualifications']):
-        raise ValueError('Job body unavailable')
-    return plain[:50000]
+    from job_description import get
+    return get(job, read)
 
 def send_pdf(config,path):
     boundary='docs-'+uuid.uuid4().hex
@@ -87,15 +68,28 @@ def prepare(job,out,kind="cv"):
         if p.parent!=out.resolve() or p.suffix!='.pdf' or not p.exists(): raise ValueError('Invalid generated file')
     return manifest
 
-def card_metrics(job):
+def card_metrics(job, facts=None):
+    jd = job.get('description', '')
+    if len(jd.strip()) < 300:
+        state = job.get('description_status', '')
+        reason = ('Объявление недоступно или закрыто, полное описание не сохранено.' if state == 'closed'
+                  else 'Полное описание не удалось загрузить с сайта.' if state == 'unavailable'
+                  else 'Полное описание вакансии ещё не загружено.')
+        return '\n\n📊 ATS-ориентир CV: ' + reason + '\nЭто не 0% соответствия; для процента нужны требования вакансии.'
     try:
-        m=assess(job.get('description',''))
-    except (OSError, ValueError, KeyError):
-        m=None
+        if facts is None:
+            from matching import SOURCE
+            facts = json.loads(SOURCE.read_text())
+        from cv_scoring import score
+        m=score(job, facts)
+    except (OSError, ValueError, KeyError, TypeError):
+        return '\n\n📊 ATS-ориентир CV: не удалось прочитать профиль CV.\nОписание вакансии есть; требуется восстановить доступ к CV, а не прислать описание заново.'
     if not m:
-        return '\n\n📊 ATS-ориентир CV: недостаточно данных полного описания.'
+        return '\n\n📊 ATS-ориентир CV: в описании нет терминов, которые умеет проверять текущая методика.\nЧисловая оценка не рассчитана; это не 0% соответствия.'
     return ('\n\n📊 ATS-ориентир CV: '+str(round(m['percent']))+'% ('+str(len(m['supported']))+'/'+str(len(m['terms']))+')'
             +'\nНе подтверждены: '+(', '.join(m['missing'][:8]) or 'нет среди проверенных терминов')
+            + ('\nCV: ' + str(facts['source_version']) if facts.get('source_version') else '')
+            + ('\nМало проверяемых терминов: прочие требования этим процентом не оценены.' if len(m['terms']) < 5 else '')
             +'\nЛокальное покрытие терминов; не оценка ATS работодателя.')
 
 

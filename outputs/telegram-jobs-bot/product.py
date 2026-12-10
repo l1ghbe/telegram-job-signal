@@ -51,6 +51,12 @@ class App:
         if marker.exists() and marker.read_text().strip() == str(uid):
             context.OUTBOX = legacy.OUTBOX
             context.OWNER_DOCUMENTS = record['cv'] is None
+            facts_path = root / 'cv-facts.json'
+            if context.OWNER_DOCUMENTS and facts_path.exists():
+                try:
+                    context.CV_FACTS = json.loads(facts_path.read_text())
+                except (OSError, ValueError):
+                    pass
         return context, dict(token=self.token, chat_id=uid)
 
     def safe_ack(self, query_id):
@@ -84,6 +90,12 @@ class App:
             text += '\nПоследняя полная проверка (UTC): ' + complete['value'][:19].replace('T', ' ')
         if last_new:
             text += '\nПоследняя новая вакансия (UTC): ' + last_new['value'][:19].replace('T', ' ')
+        cv_health_path = ctx.ROOT / '.cv-health.json'
+        if cv_health_path.exists():
+            cv_health = json.loads(cv_health_path.read_text())
+            if cv_health.get('ready'):
+                text += '\nОценка CV рассчитана для карточек: ' + str(cv_health.get('numeric_scores', 0))
+                text += '\nОжидают описания / оценки перед доставкой: ' + str(cv_health.get('awaiting_score', 0))
         text += '\nВсего сохранено: ' + str(total)
         text += '\n\nИсточники: настроенные ATS работодателей, Just Join IT, No Fluff Jobs, RocketJobs. Это не весь рынок. Для фоновой работы сервер должен быть включён и подключён к интернету.'
         return ui.panel(ctx, config, self.sender, text, digest.HOME, message_id, key='status', reuse=message_id is not None)
@@ -192,6 +204,11 @@ class App:
             entries = db.execute("SELECT * FROM vacancies WHERE sent_at IS NULL AND decision='new' ORDER BY first_seen DESC,id").fetchall()
         entries = [r for r in entries if search_match.matches(json.loads(r['data']), record['preferences'])]
         if entries:
+            if getattr(ctx, 'OWNER_DOCUMENTS', False):
+                import cv_scoring
+                entries = cv_scoring.prepare(ctx.ROOT, getattr(ctx, 'CV_FACTS', None), entries, delivery=True)
+            if not entries:
+                return
             browsing.publish(ctx, config, self.sender, entries)
 
     def scan_once(self):
@@ -217,6 +234,34 @@ class App:
                         db.execute("INSERT OR REPLACE INTO meta VALUES('profile-scan-error',?)", (json.dumps(dict(at=profiles.now(), type=type(error).__name__)),))
         finally:
             self.scan_lock.release()
+
+    def record_cv_health(self):
+        """Run in the actual background process; no Telegram messages or raw CV in diagnostics."""
+        marker = self.root / '.owner-migrated'
+        if not marker.exists():
+            return
+        uid = int(marker.read_text())
+        ctx, _ = self.context(uid)
+        report = dict(checked_at=profiles.now(), ready=False)
+        try:
+            facts = getattr(ctx, 'CV_FACTS', None)
+            if not getattr(ctx, 'OWNER_DOCUMENTS', False) or not facts:
+                report['reason'] = 'personal_cv_facts_unavailable'
+            else:
+                import cv_scoring
+                scored = cv_scoring.prepare(ctx.ROOT, facts)
+                with digest.connect(ctx.ROOT) as db:
+                    rows = db.execute('SELECT * FROM vacancies').fetchall()
+                    jobs = [json.loads(r['data']) for r in rows]
+                full = [j for j in jobs if len(j.get('description', '').strip()) >= 300]
+                scored_ids = {row['id'] for row in scored}
+                report.update(ready=True, source_version=facts.get('source_version'),
+                              full_descriptions=len(full),
+                              numeric_scores=len(scored),
+                              awaiting_score=sum(row['sent_at'] is None and row['decision'] == 'new' and row['id'] not in scored_ids for row in rows))
+        except Exception as error:
+            report.update(ready=False, reason=type(error).__name__)
+        legacy.save(ctx.ROOT / '.cv-health.json', report)
 
     def migrate_owner(self, legacy_root, uid):
         """Idempotent local migration. Never put the old inbox in a shared database."""
@@ -267,6 +312,7 @@ def main(argv=None, service_root=None):
         app = App(root, token)
         if args.migrate_owner and config.get('chat_id'):
             app.migrate_owner(service_root, config['chat_id'])
+        app.record_cv_health()
         if args.command == 'once':
             app.scan_once()
             return
@@ -279,6 +325,21 @@ def main(argv=None, service_root=None):
                 app.scan_wakeup.wait(30)
                 app.scan_wakeup.clear()
         threading.Thread(target=maintenance, name='profile-discovery', daemon=True).start()
+        def metrics_maintenance():
+            marker = app.root / '.owner-migrated'
+            if not marker.exists():
+                return
+            import metrics_backfill
+            while True:
+                try:
+                    ctx, _ = app.context(int(marker.read_text()))
+                    if getattr(ctx, 'OWNER_DOCUMENTS', False):
+                        metrics_backfill.backfill(ctx.ROOT, limit=5, workers=2)
+                        app.record_cv_health()
+                except Exception as error:
+                    print('CV metrics enrichment failed:', type(error).__name__, flush=True)
+                time.sleep(60)
+        threading.Thread(target=metrics_maintenance, name='cv-description-cache', daemon=True).start()
         state_path = root / '.polling.json'
         state = json.loads(state_path.read_text()) if state_path.exists() else {}
         backoff = 1

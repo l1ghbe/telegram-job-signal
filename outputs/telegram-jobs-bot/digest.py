@@ -151,9 +151,15 @@ def ingest(root, batch):
         for job in batch.get('jobs', []):
             if ' '.join(job['company'].casefold().split()) in blocked or (not batch.get('multiuser') and 'sensor tower' in job['company'].casefold()):
                 continue
+            url = canonical(job['url'])
+            existing = db.execute('SELECT id,data FROM vacancies WHERE url=?', (url,)).fetchone()
+            if existing and len(job.get('description', '').strip()) >= 300:
+                saved = json.loads(existing['data'])
+                if len(saved.get('description', '').strip()) < 300:
+                    saved.update(description=job['description'], description_status='ready')
+                    db.execute('UPDATE vacancies SET data=? WHERE id=?', (json.dumps(saved, ensure_ascii=False), existing['id']))
             if job_key(job) in known:
                 continue
-            url = canonical(job['url'])
             if db.execute('SELECT 1 FROM meta WHERE key=?', ('seen:' + url,)).fetchone():
                 continue
             identity = ' '.join((job['company'] + ' ' + job['role'] + ' ' + job['location']).casefold().split())
@@ -171,11 +177,11 @@ def ingest(root, batch):
 LABELS = {'new': '🆕 Не отмечено', 'applied': '✅ Откликнулся', 'declined': '🚫 Не интересно'}
 
 
-def card(job, decision='new', decided_at=None, include_metrics=True):
+def card(job, decision='new', decided_at=None, include_metrics=True, cv_facts=None):
     try:
         if include_metrics:
             import application_docs
-            metrics = application_docs.card_metrics(job)
+            metrics = application_docs.card_metrics(job, cv_facts) if cv_facts is not None else application_docs.card_metrics(job)
         else:
             metrics = ''
     except (OSError, ImportError, ValueError):

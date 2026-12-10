@@ -36,7 +36,7 @@ class DocumentsTest(unittest.TestCase):
             self.assertEqual(request.call_args.kwargs['kind'],'cover')
 
     def test_card_does_not_score_metadata_only(self):
-        self.assertIn('недостаточно данных',application_docs.card_metrics({'stack':'React'}))
+        self.assertIn('ещё не загружено',application_docs.card_metrics({'stack':'React'}))
 
     def test_metrics_does_not_invent_improvement(self):
         m={'company':'Example','role':'Frontend','metrics':{'terms_in_jd':['React','Vue'],'before':['React'],'after':['React'],'summary_before':[],'summary_after':['React'],'cover':['React'],'unconfirmed':['Vue']}}

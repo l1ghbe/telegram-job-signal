@@ -48,3 +48,5 @@ users-state/
 .multiuser.json
 .polling.json
 .owner-migrated
+.owner-cv-source.json
+cv-facts.json
