@@ -3,7 +3,8 @@ import json
 import re
 from pathlib import Path
 
-SOURCE = Path('/Users/lighbe/Documents/Codex/2026-11-18/linkedin/work/career-ops/config/application-source.json')
+LOCAL_SOURCE = Path(__file__).parent / '.owner-cv-source.json'
+SOURCE = LOCAL_SOURCE if LOCAL_SOURCE.exists() else Path('/Users/lighbe/Documents/Codex/2026-11-18/linkedin/work/career-ops/config/application-source.json')
 TERMS = ['Angular','React','TypeScript','JavaScript','Next.js','RxJS','Node.js','GraphQL','REST','Jest','Cypress','microfrontends','accessibility','WCAG','performance','testing','mentoring','AI','Nx','Java','Spring Boot','HTML','CSS','SCSS','Signals','Figma','Redux','NgRx','Playwright','Docker','Kubernetes','AWS','Azure','PostgreSQL','MongoDB','Vue','Svelte','Tailwind','Storybook','Git','CI/CD']
 
 def mentioned(term, text):

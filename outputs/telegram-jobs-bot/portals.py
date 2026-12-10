@@ -114,7 +114,7 @@ def nfj_state(text):
 
 
 def listing(kind, text):
-    if kind == 'jj':
+    if kind in ('jj', 'rocket'):
         entries = [obj for value in flight(text) for obj in objects(value) if 'companyName' in obj and 'title' in obj and 'slug' in obj]
     else:
         entries = [p for obj in objects(nfj_state(text)) for p in obj.get('postings', [])]
@@ -130,7 +130,7 @@ def timestamp(value):
 
 
 def candidate(kind, raw):
-    if kind == 'jj':
+    if kind in ('jj', 'rocket'):
         if not raw.get('displayOffer', True):
             return None
         places = [raw.get('city', '')] + [p.get('city', '') for p in raw.get('multilocation', [])]
@@ -140,7 +140,7 @@ def candidate(kind, raw):
         if remote and polish_location:
             location += ' / remote Poland'
         return dict(company=raw['companyName'], role=raw['title'], location=location, remote=remote,
-                    format=raw.get('workplaceType', ''), url='https://justjoin.it/job-offer/' + raw['slug'],
+                    format=raw.get('workplaceType', ''), url=('https://justjoin.it/job-offer/' if kind == 'jj' else 'https://rocketjobs.pl/oferta-pracy/') + raw['slug'],
                     level=raw.get('experienceLevel', ''), skills=raw.get('requiredSkills', []),
                     salaries=[s for s in raw.get('employmentTypes', []) if s.get('currencySource') == 'original'],
                     published_at=timestamp(raw.get('publishedAt')), rank_date=timestamp(raw.get('lastPublishedAt') or raw.get('publishedAt')),
@@ -152,7 +152,7 @@ def candidate(kind, raw):
     loc = ' / '.join(dict.fromkeys(p.get('city', '') for p in places))
     if remote and countries & {'pl', 'pol'}:
         loc += ' / remote Poland'
-    return dict(company=raw['name'], role=raw['title'], location=loc, remote=remote,
+    return dict(company=raw['name'], role=raw['title'], location=loc, remote=remote, country_codes=sorted(c.upper() for c in countries if len(c) == 2),
                 format=location.get('type', ''), url='https://nofluffjobs.com/pl/job/' + raw['url'],
                 level=' '.join(raw.get('seniority', [])), skills=[x['value'] for x in raw.get('tiles', {}).get('values', [])],
                 salaries=[raw['salary']] if raw.get('salary') else [], published_at=timestamp(raw.get('posted')),
@@ -176,7 +176,7 @@ def salaries(values):
     return ' | '.join(labels) or 'Вилка не опубликована', not eligible or any(eligible)
 
 
-def detail(kind, job, root):
+def detail(kind, job, root, profile=None):
     text = read(job['url'], root)
     postings = []
     for m in re.finditer(r'<script[^>]*type="application/ld\+json"[^>]*>(.*?)</script>', text, re.S):
@@ -187,9 +187,9 @@ def detail(kind, job, root):
         return None
     posting = postings[0]
     actual_title = collector.clean(posting.get('title') or job['role'])
-    if re.search(r'\b(junior|intern|staff|principal|lead|manager|architect)\b', actual_title, re.I):
+    if profile is None and re.search(r'\b(junior|intern|staff|principal|lead|manager|architect)\b', actual_title, re.I):
         return None
-    if re.search(r'react[ -]?native|\b(?:ios|android)\b', actual_title, re.I) and not re.search(r'\bweb\b|next\.?js|\bhtml\b|\bbrowser\b', collector.clean(posting.get('description', '')), re.I):
+    if profile is None and re.search(r'react[ -]?native|\b(?:ios|android)\b', actual_title, re.I) and not re.search(r'\bweb\b|next\.?js|\bhtml\b|\bbrowser\b', collector.clean(posting.get('description', '')), re.I):
         return None
     expires = posting.get('validThrough') or job.get('expires')
     if expires:
@@ -209,15 +209,23 @@ def detail(kind, job, root):
                 description += ' ' + json.dumps({k: obj[k] for k in ('specs', 'requirements')}, ensure_ascii=False)
     plain = collector.clean(description)
     match_text = plain + ' ' + job['level'] + ' ' + ' '.join(job['skills'])
-    if not collector.matches(job['role'], job['location'], match_text, job['remote']):
+    if profile is None and not collector.matches(job['role'], job['location'], match_text, job['remote']):
         return None
     money, fits = salaries(job['salaries'])
-    if not fits:
+    if profile is None and not fits:
         return None
-    return {k: job[k] for k in ('company', 'role', 'url', 'location', 'format', 'published_at')} | dict(
+    result = {k: job[k] for k in ('company', 'role', 'url', 'location', 'format', 'published_at')} | dict(
         description=plain, salary=money, contract='См. варианты в вилке', stack=' · '.join(job['skills'][:7]),
         published_label=('Публикация: ' + job['published_at']) if job['published_at'] else 'Дата публикации не указана',
-        sort_at=job['rank_date'], note='Проверено на ' + ('Just Join IT' if kind == 'jj' else 'No Fluff Jobs') + '. Новая для тебя находка; объявление могло быть опубликовано раньше.')
+        sort_at=job['rank_date'], note='Проверено на ' + ({'jj': 'Just Join IT', 'rocket': 'RocketJobs', 'nfj': 'No Fluff Jobs'}[kind]) + '. Новая для тебя находка; объявление могло быть опубликовано раньше.')
+    if profile is not None:
+        import search_match
+        result.update(level=job['level'], salary_ranges=job['salaries'], country_codes=job.get('country_codes', []))
+        if not search_match.matches(result, profile):
+            return None
+        result['note'] += ' ' + search_match.caveats(result, profile)
+    return result
+
 
 
 MAX_PAGES = 20
@@ -248,7 +256,7 @@ def listing_pages(kind, url, root):
                     break
             if len(found) == before:
                 break
-            if kind == 'jj' and len(rows) < 50:
+            if kind in ('jj', 'rocket') and len(rows) < 50:
                 break
         except urllib.error.HTTPError as error:
             if error.code != 404 or page == 1:

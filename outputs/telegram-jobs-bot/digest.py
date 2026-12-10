@@ -17,9 +17,10 @@ MORE_LOCK = threading.Lock()
 KEYBOARD = {'keyboard': [[{'text': 'Вакансии'}, {'text': 'Статус'}],
                          [{'text': 'Непросмотренные'}],
                          [{'text': 'Проверить бота'}],
+                         [{'text': '⚙️ Параметры поиска'}],
                          [{'text': 'Помощь'}, {'text': 'Выключить бота'}]],
             'resize_keyboard': True, 'is_persistent': True}
-HOME = {'inline_keyboard': [[{'text': '💼 Вакансии', 'callback_data': 'feed:list:0'},
+HOME = {'inline_keyboard': [[{'text': '⚙️ Параметры поиска', 'callback_data': 'settings:home'}],[{'text': '💼 Вакансии', 'callback_data': 'feed:list:0'},
                             {'text': '🟢 Статус', 'callback_data': 'home:status'}],
                            [{'text': '👀 Непросмотренные', 'callback_data': 'feed:unseen'}],
                            [{'text': '🛠 Проверить бота', 'callback_data': 'repair:check'}],
@@ -148,11 +149,17 @@ def ingest(root, batch):
         blocked_path = root / 'company-blocklist.json'
         blocked = {' '.join(x.casefold().split()) for x in json.loads(blocked_path.read_text())} if blocked_path.exists() else set()
         for job in batch.get('jobs', []):
-            if ' '.join(job['company'].casefold().split()) in blocked or 'sensor tower' in job['company'].casefold():
-                continue
-            if job_key(job) in known:
+            if ' '.join(job['company'].casefold().split()) in blocked or (not batch.get('multiuser') and 'sensor tower' in job['company'].casefold()):
                 continue
             url = canonical(job['url'])
+            existing = db.execute('SELECT id,data FROM vacancies WHERE url=?', (url,)).fetchone()
+            if existing and len(job.get('description', '').strip()) >= 300:
+                saved = json.loads(existing['data'])
+                if len(saved.get('description', '').strip()) < 300:
+                    saved.update(description=job['description'], description_status='ready')
+                    db.execute('UPDATE vacancies SET data=? WHERE id=?', (json.dumps(saved, ensure_ascii=False), existing['id']))
+            if job_key(job) in known:
+                continue
             if db.execute('SELECT 1 FROM meta WHERE key=?', ('seen:' + url,)).fetchone():
                 continue
             identity = ' '.join((job['company'] + ' ' + job['role'] + ' ' + job['location']).casefold().split())
@@ -167,22 +174,27 @@ def ingest(root, batch):
     return count
 
 
-LABELS = {'new': '🆕 Не отмечено', 'applied': '✅ Откликнулся', 'declined': '🚫 Не интересно'}
+LABELS = {'new': '📝 Ожидает твоего решения', 'applied': '✅ Откликнулся', 'declined': '🚫 Не интересно'}
 
 
-def card(job, decision='new', decided_at=None):
+def card(job, decision='new', decided_at=None, include_metrics=True, cv_facts=None, cv_meta=None, timezone='Europe/Warsaw'):
+    import presentation
     try:
-        import application_docs
-        metrics = application_docs.card_metrics(job)
+        if include_metrics:
+            import application_docs
+            metrics = application_docs.card_metrics(job, cv_facts) if cv_facts is not None else application_docs.card_metrics(job)
+        else:
+            metrics = ''
     except (OSError, ImportError, ValueError):
         metrics = 'ATS-ориентир временно недоступен.'
-    published = job.get('published_label') or 'дата публикации не указана'
+    published = presentation.publication(job, timezone)
     return ('💼 ' + job['company'] + ' · ' + job['role'] + '\n\n'
             '🕒 ' + published + '\n📍 ' + job['location'] + ' · ' + job.get('format', 'уточнить формат')
             + '\n💰 ' + job.get('salary', 'Вилка не опубликована') + ' · ' + job.get('contract', 'договор уточнить')
             + '\n🛠 ' + job.get('stack', '')
             + ('\n📌 ' + job['note'] if job.get('note') else '')
-            + metrics + '\n\n' + LABELS[decision] + (' · ' + decided_at[:16].replace('T', ' ') if decided_at else '')
+            + metrics + presentation.cv_line(cv_meta, timezone)
+            + '\n\n' + LABELS[decision] + (' · ' + presentation.date(decided_at, timezone) if presentation.date(decided_at, timezone) else '')
             + '\n\n' + job['url'])
 
 
@@ -213,6 +225,7 @@ def set_decision(root, jid, decision):
 
 
 def mark(bot, config, sender, action, message_id):
+    ui.check_recipient(bot, config)
     _, _, jid, decision = action.split(':')
     row = set_decision(bot.ROOT, jid, decision)
     job = json.loads(row['data'])
@@ -335,6 +348,7 @@ def status(root):
 
 
 def show(bot, config, sender, action, message_id=None):
+    ui.check_recipient(bot, config)
     markup = HOME
     if action == 'feed:unseen':
         import browsing
@@ -356,13 +370,19 @@ def show(bot, config, sender, action, message_id=None):
         with connect(bot.ROOT) as db:
             counts = dict(db.execute('SELECT decision,count(*) FROM vacancies GROUP BY decision').fetchall())
         with connect(bot.ROOT) as db:
-            unseen = db.execute("SELECT count(*) FROM vacancies WHERE viewed_at IS NULL AND decision='new'").fetchone()[0]
+            unseen_rows = db.execute("SELECT * FROM vacancies WHERE viewed_at IS NULL AND decision='new'").fetchall()
+            if getattr(bot, 'SEARCH_PROFILE', None):
+                import search_match
+                unseen_rows = [r for r in unseen_rows if search_match.matches(json.loads(r['data']), bot.SEARCH_PROFILE)]
+            unseen = len(unseen_rows)
         text = '💼 ВАКАНСИИ\n\nВыбери, какие вакансии показать:'
         markup = {'inline_keyboard': [
             [{'text': '👀 Непросмотренные · ' + str(unseen), 'callback_data': 'feed:unseen'}],
             [{'text': '💼 Все · ' + str(sum(counts.values())), 'callback_data': 'feed:filter:all:0'}],
             [{'text': '✅ Откликнулся · ' + str(counts.get('applied', 0)), 'callback_data': 'feed:filter:applied:0'}],
             [{'text': '🚫 Отклонил · ' + str(counts.get('declined', 0)), 'callback_data': 'feed:filter:declined:0'}]]}
+        if getattr(bot, 'MULTIUSER', False):
+            markup['inline_keyboard'].append([{'text': '⚙️ Параметры поиска', 'callback_data': 'settings:home'}])
     elif action.startswith('feed:filter:'):
         parts = action.split(':')
         selected, page = parts[2], max(0, int(parts[3]))

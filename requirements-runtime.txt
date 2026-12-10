@@ -1,0 +1,2 @@
+# Used when the operating system does not ship the IANA timezone database.
+tzdata>=2025.2

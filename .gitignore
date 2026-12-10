@@ -42,3 +42,11 @@ node_modules/
 **/.review.json
 **/.question-state.json
 **/.progress-ui.json
+
+# Multi-user private state
+users-state/
+.multiuser.json
+.polling.json
+.owner-migrated
+.owner-cv-source.json
+cv-facts.json

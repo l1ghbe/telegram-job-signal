@@ -3,6 +3,7 @@ import json
 import os
 import urllib.error
 import threading
+import copy
 
 STATE_LOCK = threading.RLock()
 
@@ -13,7 +14,21 @@ HOME = {'inline_keyboard': [[{'text': '📌 Нужно моё действие',
                             {'text': 'Помощь', 'callback_data': 'home:help'}]]}
 
 
+def check_recipient(bot, config):
+    if getattr(bot, 'USER_ID', None) is not None and config.get('chat_id') != bot.USER_ID:
+        raise ValueError('Private profile recipient mismatch')
+    if getattr(bot, 'USER_ID', None) is not None and bot.ROOT.name != str(bot.USER_ID):
+        raise ValueError('Private profile storage mismatch')
+
+
 def panel(bot, config, sender, text, markup=None, message_id=None, key='dashboard', reuse=True):
+    check_recipient(bot, config)
+    if getattr(bot, 'MULTIUSER', False) and not getattr(bot, 'ADMIN', False):
+        markup = copy.deepcopy(markup or {'inline_keyboard': [[{'text': '⚙️ Параметры поиска', 'callback_data': 'settings:home'}], [{'text': 'Вакансии', 'callback_data': 'feed:list:0'}]]})
+        for field in ('inline_keyboard', 'keyboard'):
+            if field in markup:
+                markup[field] = [[b for b in row if not b.get('callback_data', '').startswith(('home:status', 'repair:', 'logs:', 'admin:')) and b.get('text') not in ('Статус', 'Проверить бота', 'Выключить бота')] for row in markup[field]]
+                markup[field] = [row for row in markup[field] if row]
     path = bot.ROOT / '.ui.json'
     with STATE_LOCK:
         state = json.loads(path.read_text()) if path.exists() else {}
