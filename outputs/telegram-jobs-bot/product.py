@@ -25,7 +25,7 @@ import event_log
 import log_view
 from zoneinfo import ZoneInfo
 
-KEYBOARD = {'keyboard': [[{'text': 'Вакансии'}, {'text': 'Непросмотренные'}],
+KEYBOARD = {'keyboard': [[{'text': '🔎 Найти вакансии'}], [{'text': 'Вакансии'}, {'text': 'Непросмотренные'}],
                          [{'text': '⚙️ Параметры поиска'}], [{'text': 'Помощь'}]],
             'resize_keyboard': True, 'is_persistent': True}
 
@@ -47,6 +47,7 @@ class App:
         self.cache_root = self.root / 'public-cache'
         self.cache_root.mkdir(exist_ok=True, mode=0o700)
         self.scan_wakeup = threading.Event()
+        self.request_lock = threading.Lock()
         self.ack_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix='callback-ack')
         marker = self.root / '.owner-migrated'
         if marker.exists():
@@ -64,6 +65,68 @@ class App:
                                    [{'text': '📋 Логи'}],
                                    [{'text': 'Выключить бота' if self.service_enabled else 'Включить бота'}]]
         return result
+
+    def request_search(self, uid):
+        self.store.set_pending(uid, None)
+        record = self.store.get(uid)
+        ctx, config = self.context(uid)
+        if not profiles.ready(record['preferences']):
+            return ui.panel(ctx, config, self.sender, 'Сначала укажи, какие вакансии искать. Затем нажми «🔎 Найти вакансии».',
+                            {'inline_keyboard': [[dict(text='Указать названия вакансий', callback_data='settings:edit:roles')]]}, key='search')
+        if not self.service_enabled:
+            return self.sender(self.token, 'sendMessage', chat_id=uid, text='Поиск временно остановлен администратором.', reply_markup=self.keyboard(uid))
+        path = ctx.ROOT / '.manual-search.json'
+        with self.request_lock:
+            previous = json.loads(path.read_text()) if path.exists() else {}
+            if previous.get('state') in ('pending', 'reporting'):
+                text = 'Твой поиск уже в очереди или выполняется. Пришлю результат, когда проверка завершится.'
+            elif time.time() - previous.get('requested_at', 0) < 60:
+                text = 'Повторный поиск доступен через минуту после предыдущего запуска.'
+            else:
+                legacy.save(path, dict(state='pending', requested_at=time.time()))
+                text = '🔎 Поиск поставлен в очередь. Проверю источники по твоим параметрам и пришлю результат сюда. Это не включает автоматическую рассылку, если она на паузе.'
+        result = self.sender(self.token, 'sendMessage', chat_id=uid, text=text, reply_markup=self.keyboard(uid))
+        self.scan_wakeup.set()
+        return result
+
+    def run_requested_search(self, uid):
+        path = self.store.account_root(uid) / '.manual-search.json'
+        if not path.exists():
+            return False
+        with self.request_lock:
+            request = json.loads(path.read_text())
+        if request.get('state') not in ('pending', 'reporting'):
+            return False
+        if request['state'] == 'reporting':
+            self.sender(self.token, 'sendMessage', chat_id=uid, text=request['result'], reply_markup=self.keyboard(uid))
+            with self.request_lock:
+                legacy.save(path, dict(request, state='done'))
+            return True
+        try:
+            stats = self.scan_user(uid, manual=True)
+            if stats is None:
+                text = 'Параметры изменились во время проверки или профиль ещё не настроен. Нажми «🔎 Найти вакансии», чтобы повторить поиск.'
+            else:
+                text = ('🔎 Поиск выполнен частично.' if stats.get('errors') else '🔎 Поиск завершён.') + ' Подходящих вакансий: ' + str(stats['matches']) + '. Ранее не сохранённых: ' + str(stats['new']) + '. Отправлено сейчас: ' + str(stats.get('delivered', 0)) + '.'
+                if stats.get('errors'):
+                    text += '\nЧасть источников пока не ответила; результаты неполные. Автоматическая проверка повторится, если рассылка включена.'
+                if stats['matches']:
+                    text += '\nСохранённые результаты — в «Вакансии» и «Непросмотренные».'
+                elif not stats.get('errors'):
+                    text += '\nВ проверенных источниках нет совпадений с текущими параметрами. Можно расширить условия поиска.'
+        except Exception as error:
+            self.log('scan', uid, result='error', error=error, critical=True)
+            text = 'Не удалось завершить поиск. Попробуй ещё раз немного позже; сохранённые вакансии остались доступны.'
+        with self.request_lock:
+            legacy.save(path, dict(request, state='reporting', result=text))
+        self.sender(self.token, 'sendMessage', chat_id=uid, text=text, reply_markup=self.keyboard(uid))
+        with self.request_lock:
+            legacy.save(path, dict(request, state='done'))
+        return True
+
+    def search_pending(self, uid):
+        path = self.store.account_root(uid) / '.manual-search.json'
+        return path.exists() and json.loads(path.read_text()).get('state') in ('pending', 'reporting')
 
     def denied(self, uid, message_id=None):
         event_log.OUTCOME.set('rejected')
@@ -289,7 +352,7 @@ class App:
             if text=='/cancel':
                 self.log_pending(uid,cancel=True)
                 return log_view.home(self,uid)
-            if command.startswith('/') or text in ('Вакансии','Непросмотренные','Статус','Помощь','⚙️ Параметры поиска','Параметры поиска'):
+            if command.startswith('/') or text in ('🔎 Найти вакансии','Найти вакансии','Вакансии','Непросмотренные','Статус','Помощь','⚙️ Параметры поиска','Параметры поиска'):
                 self.log_pending(uid,cancel=True)
             else:
                 if not text.isascii() or not text.isdigit() or not 0<int(text)<2**63:
@@ -297,11 +360,13 @@ class App:
                     return self.sender(self.token,'sendMessage',chat_id=uid,text='Нужен числовой user ID. /cancel — отменить.')
                 self.log_pending(uid,cancel=True)
                 return log_view.callback(self,uid,'logs:for:'+str(int(text))+':0')
+        if command == '/search' or text in ('🔎 Найти вакансии', 'Найти вакансии'):
+            return self.request_search(uid)
         if command in ('/start', '/settings') or text in ('Параметры поиска', '⚙️ Параметры поиска'):
             self.store.set_pending(uid, None)
             if command == '/start':
                 self.sender(self.token, 'sendMessage', chat_id=uid,
-                            text='Привет! Укажи названия вакансий и параметры поиска, затем включи рассылку. Твой профиль и история отделены от других пользователей.\nДля диагностики сохраняются технические события: кнопки, результаты и ошибки. Текст переписки, CV и значения параметров в журнал не записываются.', reply_markup=self.keyboard(uid))
+                            text='Привет! Укажи названия вакансий и параметры поиска, затем нажми «🔎 Найти вакансии». Для автоматической доставки включи рассылку в параметрах. Твой профиль и история отделены от других пользователей.\nДля диагностики сохраняются технические события: кнопки, результаты и ошибки. Текст переписки, CV и значения параметров в журнал не записываются.', reply_markup=self.keyboard(uid))
             return search_settings.show(ctx, config, self.sender, self.store, uid)
         if command in ('/stop', '/repair', '/enable') or text in ('Выключить бота', 'Проверить бота', 'Включить бота'):
             return self.admin(uid, 'stop' if command == '/stop' or text == 'Выключить бота' else 'enable' if command == '/enable' or text == 'Включить бота' else 'check')
@@ -322,12 +387,12 @@ class App:
             return browsing.unseen(ctx, config, self.sender)
         if text not in ('Помощь',) and command!='/help':
             return self.sender(self.token,'sendMessage',chat_id=uid,text='Не понял сообщение. Выбери кнопку меню или /help.',reply_markup=self.keyboard(uid))
-        return self.sender(self.token, 'sendMessage', chat_id=uid, text='«Параметры поиска» — твои роли, договор, география, зарплата и CV.\n«Непросмотренные» — карточки, которые ты ещё не открывал.\n/pause приостанавливает только твою рассылку. /cancel отменяет ввод.\nОтклики отправляешь самостоятельно. Технические события хранятся для диагностики, без текста сообщений и содержимого CV.', reply_markup=self.keyboard(uid))
+        return self.sender(self.token, 'sendMessage', chat_id=uid, text='«🔎 Найти вакансии» /search — запустить поиск по твоим параметрам, даже если рассылка на паузе.\n«Параметры поиска» — твои роли, договор, география, зарплата, CV и часы автоматической доставки.\n«Непросмотренные» — карточки, которые ты ещё не открывал.\n/pause приостанавливает только твою рассылку. /cancel отменяет ввод.\nОтклики отправляешь самостоятельно. Технические события хранятся для диагностики, без текста сообщений и содержимого CV.', reply_markup=self.keyboard(uid))
 
-    def scan_user(self, uid):
+    def scan_user(self, uid, manual=False):
         r = self.store.get(uid)
         p = r['preferences']
-        if p['paused'] or not profiles.ready(p):
+        if (p['paused'] and not manual) or not profiles.ready(p):
             return
         ctx, config = self.context(uid)
         with digest.connect(ctx.ROOT) as db:
@@ -337,14 +402,14 @@ class App:
                 db.execute('DELETE FROM profile_checks')
                 db.execute("INSERT OR REPLACE INTO meta VALUES('scan-revision',?)", (str(r['revision']),))
             latest = db.execute("SELECT value FROM meta WHERE key='scan-at'").fetchone()
-            if previous and int(previous['value']) == r['revision'] and latest and time.time() - float(latest['value']) < 300:
+            if not manual and previous and int(previous['value']) == r['revision'] and latest and time.time() - float(latest['value']) < 300:
                 return
             # Bound failing scans too; a chat message must not trigger a retry storm.
             db.execute("INSERT OR REPLACE INTO meta VALUES('scan-at',?)", (str(time.time()),))
         jobs, stats = discovery.collect(ctx.ROOT, self.cache_root, self.sources, p)
         self.log('scan',uid,result='error' if stats.get('errors') and not stats.get('sources_ok') else 'warning' if stats.get('errors') else 'ok',critical=bool(stats.get('errors') and not stats.get('sources_ok')))
         current = self.store.get(uid)
-        if current['revision'] != r['revision'] or current['preferences']['paused']:
+        if current['revision'] != r['revision'] or (current['preferences']['paused'] and not manual):
             return
         jobs = [job for job in jobs if search_match.matches(job, p)]
         stats['matches'] = len(jobs)
@@ -357,17 +422,17 @@ class App:
                 db.execute("INSERT OR REPLACE INTO meta VALUES('profile-last-new',?)", (stats['checked_at'],))
             if not stats['errors']:
                 db.execute("INSERT OR REPLACE INTO meta VALUES('profile-last-complete',?)", (stats['checked_at'],))
-        self.deliver(uid, r['revision'])
+        stats['delivered'] = self.deliver(uid, r['revision'], manual=manual) or 0
+        return stats
 
-    def deliver(self, uid, revision=None):
+    def deliver(self, uid, revision=None, manual=False):
         if not self.service_enabled:
             return
         record = self.store.get(uid)
-        if record['preferences']['paused'] or revision is not None and record['revision'] != revision:
+        if (record['preferences']['paused'] and not manual) or revision is not None and record['revision'] != revision:
             return
         p = record['preferences']
-        hour = dt.datetime.now(ZoneInfo(p['timezone'])).hour
-        if not p['delivery_all_day'] and not 8 <= hour < 23:
+        if not manual and not profiles.delivery_open(p):
             return
         ctx, config = self.context(uid)
         with digest.connect(ctx.ROOT) as db:
@@ -380,9 +445,12 @@ class App:
             if not entries:
                 return
             latest = self.store.get(uid)
-            if not self.service_enabled or latest['preferences']['paused'] or latest['revision'] != record['revision']:
+            if not self.service_enabled or (latest['preferences']['paused'] and not manual) or latest['revision'] != record['revision']:
+                return
+            if not manual and not profiles.delivery_open(latest['preferences']):
                 return
             browsing.publish(ctx, config, self.sender, entries)
+            return len(entries)
 
     def scan_once(self):
         if not self.service_enabled:
@@ -390,7 +458,8 @@ class App:
         if not self.scan_lock.acquire(blocking=False):
             return
         try:
-            for record in self.store.users():
+            records = sorted(self.store.users(), key=lambda r: not self.search_pending(r['user_id']))
+            for record in records:
                 try:
                     # Retry outstanding delivery even if discovery failed last time.
                     marker = self.root / '.owner-migrated'
@@ -400,6 +469,8 @@ class App:
                             digest.import_batches(ctx)
                         except Exception as error:
                             print('Owner web queue unavailable:', type(error).__name__, flush=True)
+                    if self.run_requested_search(record['user_id']):
+                        continue
                     self.deliver(record['user_id'])
                     self.scan_user(record['user_id'])
                 except Exception as error:
@@ -498,7 +569,7 @@ def main(argv=None, service_root=None):
         if args.command == 'once':
             app.scan_once()
             return
-        base_commands = [dict(command=k, description=v) for k, v in [('settings', 'Параметры поиска и CV'), ('vacancies', 'Сохранённые вакансии'), ('more', 'Непросмотренные'), ('pause', 'Приостановить мою рассылку'), ('help', 'Помощь')]]
+        base_commands = [dict(command=k, description=v) for k, v in [('search', 'Найти новые вакансии'), ('settings', 'Параметры поиска и CV'), ('vacancies', 'Сохранённые вакансии'), ('more', 'Непросмотренные'), ('pause', 'Приостановить мою рассылку'), ('help', 'Помощь')]]
         try:
             app.sender(token, 'setMyCommands', commands=base_commands)
             for admin_record in app.store.users():

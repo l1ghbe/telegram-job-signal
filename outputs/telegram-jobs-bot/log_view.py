@@ -8,7 +8,7 @@ import uuid
 import presentation
 import ui
 
-TITLES = {'start':'Запустил бота','help':'Открыл помощь','vacancies.open':'Открыл вакансии',
+TITLES = {'search.request':'Запросил поиск','start':'Запустил бота','help':'Открыл помощь','vacancies.open':'Открыл вакансии',
           'vacancies.unseen':'Открыл непросмотренные','vacancy.open':'Открыл карточку',
           'vacancy.decision':'Сохранил решение','documents.request':'Запросил документ',
           'settings.open':'Открыл параметры','settings.change':'Изменил параметр','settings.input':'Ввёл параметр',

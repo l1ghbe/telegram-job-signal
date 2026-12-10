@@ -8,6 +8,7 @@ import event_log
 
 MAX_CV_BYTES = profiles.MAX_CV_BYTES
 FIELDS = {
+    'delivery_window': ('Часы доставки', 'Введи интервал, например 09:00–18:30. Можно через полночь: 22:00–07:00. Используется часовой пояс профиля. Ручной поиск доступен в любое время.'),
     'timezone': ('Часовой пояс', 'Введи IANA-пояс: Europe/Warsaw, Europe/Berlin, Asia/Tbilisi, UTC. Он задаёт часы доставки.'),
     'roles': ('Названия вакансий', 'Введи одно или несколько названий через запятую. Достаточно совпадения одного названия в заголовке. Например: Product Manager, L&D, Learning and Development, Training Specialist. Можно смешать IT и другие направления.'),
     'technologies': ('Обязательные технологии', 'Введи технологии через запятую. Режим «все / любая» переключается отдельно в параметрах. «-» — без ограничения.'),
@@ -72,7 +73,7 @@ def summary(record):
     return ('⚙️ ПАРАМЕТРЫ ПОИСКА\n\n'
             + '👤 ' + str(record.get('display_name') or 'Ваш профиль') + ' · ID ' + str(record['user_id']) + '\n'
             + ('⏸ Рассылка на паузе' if p['paused'] else '▶️ Рассылка включена')
-            + '\nДоставка: ' + ('круглосуточно' if p['delivery_all_day'] else '08:00–23:00') + ' · ' + p['timezone']
+            + '\nДоставка: ' + ('круглосуточно' if p['delivery_all_day'] else p['delivery_start'] + '–' + p['delivery_end']) + ' · ' + p['timezone']
             + '\nВакансии: ' + joined('roles')
             + '\nДоговор: ' + joined('contracts', profiles.CONTRACTS)
             + '\nФормат: ' + joined('modes', profiles.MODES)
@@ -87,6 +88,7 @@ def summary(record):
             + '\nЯзык (любой): ' + joined('languages')
             + '\nИсключить: ' + joined('excluded')
             + '\nCV: ' + (record['cv']['name'] if record['cv'] else 'не загружено')
+            + '\n\nЧтобы получить первые результаты, нажми «🔎 Найти вакансии» в меню под строкой ввода. Автоматическую рассылку можно включить отдельно.'
             + '\n\nНазвания можно задавать любые; охват зависит от подключённых источников (ATS работодателей, IT-порталы и RocketJobs). Изменения применяются к следующей проверке, сохранённая история остаётся.'
             + '\nСуммы сравниваются внутри типа договора: UoP — gross, B2B — netto + VAT. Курсы валют и количество рабочих часов не предполагаются.')
 
@@ -125,7 +127,7 @@ def callback(bot, config, sender, store, uid, action, message_id=None):
                 'period': 3, 'unknown': 2, 'flag': 3, 'tech_mode': 2, 'delivery': 2,
                 'pause': 2, 'cv': 2, 'download': 2, 'remove_cv': 2,
                 'countries': 2, 'region': 3, 'other_countries': 2,
-                'excluded': 3, 'excluded_remove': 3}
+                'excluded': 3, 'excluded_remove': 3, 'delivery_all_day': 2}
     if sub not in expected or len(parts) != expected[sub]:
         raise ValueError('Invalid settings action')
     if (sub == 'edit' and parts[2] == 'excluded') or sub in ('excluded', 'excluded_remove'):
@@ -202,10 +204,14 @@ def callback(bot, config, sender, store, uid, action, message_id=None):
         names = [('include_unknown_salary', 'Без сопоставимой зарплаты'), ('include_unknown_contract', 'Договор не указан'), ('remote_europe', 'Общие EU / Europe remote'), ('via_incubator', 'B2B через инкубатор')]
         keys = [[dict(text=('✓ ' if p[k] else '○ ') + title, callback_data='settings:flag:' + k)] for k, title in names] + BACK['inline_keyboard']
         return send(bot, config, sender, 'Неизвестные условия\n\nВключённые варианты показываются с предупреждением. Remote только в Германии не подходит для Польши. Общая удалёнка по Европе не подтверждает право работы или B2B через инкубатор.', {'inline_keyboard': keys}, message_id)
-    if sub == 'delivery':
+    if sub in ('delivery', 'delivery_all_day'):
         p = store.get(uid)['preferences']
-        store.update(uid, delivery_all_day=not p['delivery_all_day'])
-        return show(bot, config, sender, store, uid, message_id)
+        if sub == 'delivery_all_day':
+            store.update(uid, delivery_all_day=not p['delivery_all_day'])
+            p = store.get(uid)['preferences']
+        keys = [[dict(text='Изменить интервал', callback_data='settings:edit:delivery_window')],
+                [dict(text=('✓ ' if p['delivery_all_day'] else '○ ') + 'Круглосуточно', callback_data='settings:delivery_all_day')]]
+        return send(bot, config, sender, 'Часы доставки\n\nСейчас: ' + ('круглосуточно' if p['delivery_all_day'] else p['delivery_start'] + '–' + p['delivery_end']) + ' · ' + p['timezone'] + '\nРасписание управляет автоматической рассылкой. «Найти вакансии» работает в любое время. Можно задать интервал через полночь.', {'inline_keyboard': keys + BACK['inline_keyboard']}, message_id)
     if sub == 'tech_mode':
         p = store.get(uid)['preferences']
         store.update(uid, technology_match='any' if p['technology_match'] == 'all' else 'all')

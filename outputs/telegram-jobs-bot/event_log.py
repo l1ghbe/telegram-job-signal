@@ -18,7 +18,7 @@ ACTIONS = {'system', 'start', 'help', 'vacancies.open', 'vacancies.unseen', 'vac
            'vacancy.decision', 'documents.request', 'settings.open', 'settings.change', 'settings.input',
            'cv.upload', 'cv.download', 'subscription.pause', 'admin.status', 'admin.control',
            'logs.open', 'logs.export', 'logs.filter', 'unsupported_command', 'unsupported_message',
-           'unsupported_callback', 'rate_limited', 'access_denied', 'scan', 'polling', 'metrics.enrichment', 'telegram'}
+           'unsupported_callback', 'rate_limited', 'access_denied', 'search.request', 'scan', 'polling', 'metrics.enrichment', 'telegram'}
 METHODS = {'sendMessage', 'editMessageText', 'sendDocument', 'getUpdates', 'answerCallbackQuery',
            'setMyCommands', 'getMyCommands', 'getMe'}
 RESULTS = {'ok', 'error', 'rejected', 'warning'}
@@ -60,6 +60,7 @@ def classify(update, pending=False):
     text = msg.get('text', '').strip()
     command = text.split()[0].split('@')[0].lower() if text else ''
     mapping = {'/start': 'start', '/help': 'help', 'Помощь': 'help', '/settings': 'settings.open',
+               '/search': 'search.request', '🔎 Найти вакансии': 'search.request', 'Найти вакансии': 'search.request',
                'Параметры поиска': 'settings.open', '⚙️ Параметры поиска': 'settings.open',
                '/vacancies': 'vacancies.open', 'Вакансии': 'vacancies.open', '/more': 'vacancies.unseen',
                'Непросмотренные': 'vacancies.unseen', 'Ещё 5 вакансий': 'vacancies.unseen',

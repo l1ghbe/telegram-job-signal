@@ -143,6 +143,6 @@ def unseen(bot, config, sender, message_id=None):
         import search_match
         entries = [r for r in entries if search_match.matches(json.loads(r['data']), bot.SEARCH_PROFILE)]
     if not entries:
-        return ui.panel(bot, config, sender, 'Все сохранённые вакансии уже просмотрены. Новые появятся здесь после автоматической проверки.', digest.HOME, message_id, key='feed', reuse=message_id is not None)
+        return ui.panel(bot, config, sender, 'Непросмотренных вакансий пока нет. Нажми «🔎 Найти вакансии» в меню под строкой ввода, чтобы запустить поиск. Если профиль ещё не настроен, сначала укажи названия вакансий в параметрах поиска.', digest.HOME, message_id, key='feed', reuse=message_id is not None)
     cid = create(bot.ROOT, entries)
     return show(bot, config, sender, cid, 0, message_id)

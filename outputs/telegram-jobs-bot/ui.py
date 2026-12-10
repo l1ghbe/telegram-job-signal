@@ -27,7 +27,7 @@ def panel(bot, config, sender, text, markup=None, message_id=None, key='dashboar
         markup = copy.deepcopy(markup if markup is not None else HOME)
         # Global navigation lives in the persistent keyboard. Keep contextual
         # back buttons, pagination and confirmation actions on the current panel.
-        menu_labels = {'Вакансии', 'Все вакансии', 'К списку', 'Непросмотренные',
+        menu_labels = {'🔎 Найти вакансии', 'Найти вакансии', 'Вакансии', 'Все вакансии', 'К списку', 'Непросмотренные',
                        '👀 Непросмотренные', '⚙️ Параметры поиска', 'Параметры поиска',
                        'Статус', '🟢 Статус', 'Статус бота', 'Проверить бота',
                        'Выключить бота', 'Включить бота', 'Логи', '📋 Логи', 'Помощь'}
