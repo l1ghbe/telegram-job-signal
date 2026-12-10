@@ -126,10 +126,20 @@ def money_matches(job, p):
     return bool(known) or (not variants or unknown) and p['include_unknown_salary']
 
 
+def role_matches(role, title):
+    aliases = {
+        'l&d': ['L&D', 'LND', 'Learning & Development', 'Learning and Development'],
+        'lnd': ['L&D', 'LND', 'Learning & Development', 'Learning and Development'],
+        'lnd specialist': ['L&D Specialist', 'Learning & Development Specialist', 'Learning and Development Specialist'],
+        'l&d specialist': ['L&D Specialist', 'Learning & Development Specialist', 'Learning and Development Specialist'],
+    }
+    return any(contains(v, title) for v in aliases.get(fold(role), [role]))
+
+
 def matches(job, p, preliminary=False):
     title = job.get('role', '')
     text = ' '.join([title, job.get('description', ''), job.get('stack', ''), job.get('level', '')])
-    if not p['roles'] or not any(contains(role, title) for role in p['roles']):
+    if not p['roles'] or not any(role_matches(role, title) for role in p['roles']):
         return False
     if any(contains(word, job.get('company', '') + ' ' + text) for word in p['excluded']):
         return False

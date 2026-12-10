@@ -255,6 +255,25 @@ class ProductTests(unittest.TestCase):
 
 
 class ProfileEdgeTests(unittest.TestCase):
+    def test_product_and_learning_roles_are_or_not_developer_only(self):
+        p = dict(copy.deepcopy(profiles.DEFAULT), roles=['Product Manager', 'L&D'])
+        for title in ['Product Manager', 'Learning & Development Specialist', 'Learning and Development Coordinator', 'LND Specialist']:
+            self.assertTrue(search_match.matches(dict(company='Example', role=title, location='Warsaw'), p), title)
+        for title in ['React Developer', 'Project Manager', 'Technical Support']:
+            self.assertFalse(search_match.matches(dict(company='Example', role=title, location='Warsaw'), p), title)
+
+    def test_rocket_listing_and_detail_use_correct_domain_and_no_it_gate(self):
+        raw = dict(companyName='Example', title='Learning & Development Specialist', city='Warszawa',
+                   workplaceType='hybrid', experienceLevel='mid', slug='example-ld-specialist', requiredSkills=['HR'])
+        p = dict(copy.deepcopy(profiles.DEFAULT), roles=['L&D'])
+        j = portals.candidate('rocket', raw)
+        self.assertEqual(j['url'], 'https://rocketjobs.pl/oferta-pracy/example-ld-specialist')
+        html = '<script type="application/ld+json">' + json.dumps(dict(**{'@type': 'JobPosting'}, title=raw['title'], description='Learning and development. HR training and onboarding.')) + '</script>'
+        with patch.object(portals, 'read', return_value=html):
+            result = portals.detail('rocket', j, Path('.'), p)
+        self.assertIsNotNone(result)
+        self.assertIn('RocketJobs', result['note'])
+
     def test_role_spelling_and_any_technology(self):
         p = dict(copy.deepcopy(profiles.DEFAULT), roles=['Frontend'], technologies=['React', 'Angular'], technology_match='any')
         j = dict(role='Senior Front-end Engineer', company='Example', location='Warsaw', description='React TypeScript')

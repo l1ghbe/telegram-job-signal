@@ -85,7 +85,7 @@ class App:
         if last_new:
             text += '\nПоследняя новая вакансия (UTC): ' + last_new['value'][:19].replace('T', ' ')
         text += '\nВсего сохранено: ' + str(total)
-        text += '\n\nИсточники: настроенные ATS работодателей, Just Join IT, No Fluff Jobs. Это не весь рынок. Для фоновой работы сервер должен быть включён и подключён к интернету.'
+        text += '\n\nИсточники: настроенные ATS работодателей, Just Join IT, No Fluff Jobs, RocketJobs. Это не весь рынок. Для фоновой работы сервер должен быть включён и подключён к интернету.'
         return ui.panel(ctx, config, self.sender, text, digest.HOME, message_id, key='status', reuse=message_id is not None)
 
     def handle(self, update):
@@ -145,7 +145,7 @@ class App:
             return digest.show(ctx, config, self.sender, 'feed:list:0')
         if command == '/more' or text in ('Непросмотренные', 'Ещё 5 вакансий'):
             return browsing.unseen(ctx, config, self.sender)
-        return self.sender(self.token, 'sendMessage', chat_id=uid, text='«Параметры поиска» — твои роли, договор, география, зарплата и CV.\n«Непросмотренные» — карточки, которые ты ещё не открывал.\n/stop приостанавливает только твою рассылку. /cancel отменяет ввод.\nСейчас бот ищет в подключённых IT-источниках; отклики отправляешь самостоятельно.', reply_markup=KEYBOARD)
+        return self.sender(self.token, 'sendMessage', chat_id=uid, text='«Параметры поиска» — твои роли, договор, география, зарплата и CV.\n«Непросмотренные» — карточки, которые ты ещё не открывал.\n/stop приостанавливает только твою рассылку. /cancel отменяет ввод.\nСейчас подключены ATS работодателей, IT-порталы и RocketJobs для бизнеса/HR; отклики отправляешь самостоятельно.', reply_markup=KEYBOARD)
 
     def scan_user(self, uid):
         r = self.store.get(uid)

@@ -114,7 +114,7 @@ def nfj_state(text):
 
 
 def listing(kind, text):
-    if kind == 'jj':
+    if kind in ('jj', 'rocket'):
         entries = [obj for value in flight(text) for obj in objects(value) if 'companyName' in obj and 'title' in obj and 'slug' in obj]
     else:
         entries = [p for obj in objects(nfj_state(text)) for p in obj.get('postings', [])]
@@ -130,7 +130,7 @@ def timestamp(value):
 
 
 def candidate(kind, raw):
-    if kind == 'jj':
+    if kind in ('jj', 'rocket'):
         if not raw.get('displayOffer', True):
             return None
         places = [raw.get('city', '')] + [p.get('city', '') for p in raw.get('multilocation', [])]
@@ -140,7 +140,7 @@ def candidate(kind, raw):
         if remote and polish_location:
             location += ' / remote Poland'
         return dict(company=raw['companyName'], role=raw['title'], location=location, remote=remote,
-                    format=raw.get('workplaceType', ''), url='https://justjoin.it/job-offer/' + raw['slug'],
+                    format=raw.get('workplaceType', ''), url=('https://justjoin.it/job-offer/' if kind == 'jj' else 'https://rocketjobs.pl/oferta-pracy/') + raw['slug'],
                     level=raw.get('experienceLevel', ''), skills=raw.get('requiredSkills', []),
                     salaries=[s for s in raw.get('employmentTypes', []) if s.get('currencySource') == 'original'],
                     published_at=timestamp(raw.get('publishedAt')), rank_date=timestamp(raw.get('lastPublishedAt') or raw.get('publishedAt')),
@@ -217,7 +217,7 @@ def detail(kind, job, root, profile=None):
     result = {k: job[k] for k in ('company', 'role', 'url', 'location', 'format', 'published_at')} | dict(
         description=plain, salary=money, contract='См. варианты в вилке', stack=' · '.join(job['skills'][:7]),
         published_label=('Публикация: ' + job['published_at']) if job['published_at'] else 'Дата публикации не указана',
-        sort_at=job['rank_date'], note='Проверено на ' + ('Just Join IT' if kind == 'jj' else 'No Fluff Jobs') + '. Новая для тебя находка; объявление могло быть опубликовано раньше.')
+        sort_at=job['rank_date'], note='Проверено на ' + ({'jj': 'Just Join IT', 'rocket': 'RocketJobs', 'nfj': 'No Fluff Jobs'}[kind]) + '. Новая для тебя находка; объявление могло быть опубликовано раньше.')
     if profile is not None:
         import search_match
         result.update(level=job['level'], salary_ranges=job['salaries'], country_codes=job.get('country_codes', []))
@@ -256,7 +256,7 @@ def listing_pages(kind, url, root):
                     break
             if len(found) == before:
                 break
-            if kind == 'jj' and len(rows) < 50:
+            if kind in ('jj', 'rocket') and len(rows) < 50:
                 break
         except urllib.error.HTTPError as error:
             if error.code != 404 or page == 1:

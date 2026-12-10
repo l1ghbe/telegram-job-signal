@@ -11,7 +11,8 @@ import digest
 import portals
 import search_match
 
-PAGES = [('jj', 'https://justjoin.it/job-offers/all-locations'), ('nfj', 'https://nofluffjobs.com/pl')]
+PAGES = [('jj', 'https://justjoin.it/job-offers/all-locations'), ('nfj', 'https://nofluffjobs.com/pl'),
+         ('rocket', 'https://rocketjobs.pl/oferty-pracy/wszystkie-lokalizacje')]
 TTL = 300
 LOCK = threading.RLock()
 CACHE = {}
