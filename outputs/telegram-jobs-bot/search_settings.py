@@ -3,6 +3,7 @@ import datetime as dt
 from pathlib import PurePath
 import profiles
 import ui
+import event_log
 
 MAX_CV_BYTES = profiles.MAX_CV_BYTES
 FIELDS = {
@@ -182,10 +183,12 @@ def message(bot, config, sender, store, uid, msg):
         suffix = PurePath(name).suffix.lower()
         mime = doc.get('mime_type', '')
         if suffix not in ('.pdf', '.docx') or mime not in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/octet-stream'):
+            event_log.OUTCOME.set('rejected')
             send(bot, config, sender, 'Пришли CV документом PDF или DOCX. Текущий файл сохранён без изменений.')
             return True
         size = doc.get('file_size')
         if isinstance(size, bool) or not isinstance(size, int) or not 0 < size <= MAX_CV_BYTES or not doc.get('file_id'):
+            event_log.OUTCOME.set('rejected')
             send(bot, config, sender, 'Допустим PDF/DOCX до 200 КБ с известным размером. Текущий файл сохранён без изменений.')
             return True
         store.set_cv(uid, dict(file_id=doc['file_id'], unique_id=doc.get('file_unique_id'), name=name,
@@ -198,6 +201,7 @@ def message(bot, config, sender, store, uid, msg):
             changes = profiles.parse_text(field, text)
             store.update(uid, **changes)
         except ValueError as error:
+            event_log.OUTCOME.set('rejected')
             send(bot, config, sender, str(error) + '\nПопробуй ещё раз или /cancel.')
             return True
         store.set_pending(uid, None)

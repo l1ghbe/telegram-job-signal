@@ -21,6 +21,8 @@ import profiles
 import search_match
 import search_settings
 import ui
+import event_log
+import log_view
 from zoneinfo import ZoneInfo
 
 KEYBOARD = {'keyboard': [[{'text': 'Вакансии'}, {'text': 'Непросмотренные'}],
@@ -33,7 +35,13 @@ class App:
         self.store = profiles.Store(root)
         self.root = Path(root)
         self.token = token
-        self.sender = sender
+        self.raw_sender = sender
+        try:
+            self.events = event_log.Log(self.root)
+        except Exception as error:
+            print('Technical journal startup failed:',type(error).__name__,flush=True)
+            self.events = event_log.DisabledLog()
+        self.sender = self.send
         self.sources = sources if sources is not None else json.loads((Path(__file__).parent / 'job-sources.json').read_text())
         self.scan_lock = threading.Lock()
         self.cache_root = self.root / 'public-cache'
@@ -53,12 +61,63 @@ class App:
         result = json.loads(json.dumps(KEYBOARD))
         if self.store.is_admin(uid):
             result['keyboard'] += [[{'text': 'Статус'}, {'text': 'Проверить бота'}],
+                                   [{'text': '📋 Логи'}],
                                    [{'text': 'Выключить бота' if self.service_enabled else 'Включить бота'}]]
         return result
 
     def denied(self, uid, message_id=None):
+        event_log.OUTCOME.set('rejected')
         ctx, config = self.context(uid)
         return ui.panel(ctx, config, self.sender, 'Эта функция доступна только администратору.', search_settings.BACK, message_id, key='access', reuse=message_id is not None)
+
+    def log(self, action, uid=None, **data):
+        try:
+            name = self.store.get(uid).get('display_name') if uid else 'Служба'
+            eid=self.events.record(action, uid=uid, name=name or 'Пользователь', **data)
+            if eid is not None:self.events.available=True
+            return eid
+        except Exception as error:
+            self.events.available=False
+            print('Technical journal unavailable:',type(error).__name__,flush=True)
+            return None
+
+    def log_pending(self,uid,**data):
+        try:
+            return self.events.pending(uid,**data)
+        except Exception as error:
+            self.events.available=False
+            print('Technical journal query unavailable:',type(error).__name__,flush=True)
+            return False
+
+    def send(self, token, method, **params):
+        started = time.monotonic()
+        try:
+            return self.raw_sender(token,method,**params)
+        except Exception as error:
+            actor,_ = event_log.ACTOR.get()
+            uid = params.get('chat_id') if isinstance(params.get('chat_id'),int) else actor
+            self.log('telegram',uid,result='warning',error=error,method=method if method in event_log.METHODS else None,duration_ms=(time.monotonic()-started)*1000)
+            raise
+
+    def notify_incidents(self):
+        admins = [r['user_id'] for r in self.store.users() if r['role']=='admin']
+        if not admins:
+            return
+        try:
+            incidents=self.events.claim_alerts()
+        except Exception as error:
+            self.events.available=False
+            print('Technical journal alerts unavailable:',type(error).__name__,flush=True)
+            return
+        for incident in incidents:
+            try:
+                for uid in admins:
+                    self.raw_sender(self.token,'sendMessage',chat_id=uid,
+                                    text='🔴 Новая ошибка бота · EVT-'+str(incident['event_id'])+'\nПодробности доступны в «Логи». Повторяющиеся сбои объединяются.',
+                                    reply_markup={'inline_keyboard':[[dict(text='Открыть ошибки',callback_data='logs:errors:0')]]})
+                self.events.alerted(incident['fingerprint'])
+            except Exception as error:
+                print('Admin incident notification unavailable:',type(error).__name__,flush=True)
 
     def admin(self, uid, action, message_id=None):
         if not self.store.is_admin(uid):
@@ -140,12 +199,48 @@ class App:
         text += '\nВсего сохранено: ' + str(total)
         text += '\n\nИсточники: настроенные ATS работодателей, Just Join IT, No Fluff Jobs, RocketJobs. Это не весь рынок. Для фоновой работы сервер должен быть включён и подключён к интернету.'
         text += '\nПоиск и рассылка: ' + ('включены' if self.service_enabled else 'остановлены администратором')
+        text += '\nТехнический журнал: ' + ('доступен' if self.events.available else 'временно недоступен')
         keys = dict(inline_keyboard=[[dict(text='Проверить бота', callback_data='admin:check')],
                                     [dict(text='Выключить бота' if self.service_enabled else 'Включить бота', callback_data='admin:stop' if self.service_enabled else 'admin:enable')],
                                     [dict(text='⚙️ Параметры поиска', callback_data='settings:home')]])
         return ui.panel(ctx, config, self.sender, text, keys, message_id, key='status', reuse=message_id is not None)
 
     def handle(self, update):
+        q=update.get('callback_query')
+        msg=q.get('message',{}) if q else update.get('message',{})
+        owner=q.get('from',{}) if q else msg.get('from',{})
+        uid=owner.get('id')
+        if msg.get('chat',{}).get('type')!='private' or msg['chat'].get('id')!=uid:
+            return
+        profiles.user_id(uid)
+        record=self.store.ensure(uid)
+        if not self.events.allowed(uid):
+            self.log('rate_limited',uid,result='warning')
+            return
+        action=event_log.classify(update, bool(record['pending']))
+        if action=='unsupported_message' and self.store.is_admin(uid) and self.log_pending(uid):
+            action='logs.filter'
+        actor=event_log.ACTOR.set((uid,action))
+        outcome=event_log.OUTCOME.set('warning' if action.startswith('unsupported_') else 'ok')
+        started=time.monotonic()
+        error=None
+        try:
+            return self._handle(update)
+        except Exception as caught:
+            error=caught
+            event_log.OUTCOME.set('rejected' if isinstance(caught,ValueError) else 'error')
+            raise
+        finally:
+            eid=self.log(action,uid,result=event_log.OUTCOME.get(),error=error,duration_ms=(time.monotonic()-started)*1000,
+                         text_length=len(msg.get('text','')) if not q else None,document_size=msg.get('document',{}).get('file_size') if not q else None,
+                         critical=error is not None and not isinstance(error,ValueError))
+            if error is not None:
+                try:error.event_id=eid
+                except Exception:pass
+            event_log.OUTCOME.reset(outcome)
+            event_log.ACTOR.reset(actor)
+
+    def _handle(self, update):
         query = update.get('callback_query')
         msg = query.get('message', {}) if query else update.get('message', {})
         owner = query.get('from', {}) if query else msg.get('from', {})
@@ -160,6 +255,9 @@ class App:
         if query:
             self.ack_pool.submit(self.safe_ack, query['id'])
             action = query.get('data', '')
+            self.log_pending(uid,cancel=action!='logs:user')
+            if action.startswith('logs:'):
+                return log_view.callback(self,uid,action,mid)
             if action.startswith('admin:'):
                 return self.admin(uid, action.split(':', 1)[1], mid)
             if action.startswith('settings:'):
@@ -184,11 +282,26 @@ class App:
             return search_settings.show(ctx, config, self.sender, self.store, uid, mid)
         text = msg.get('text', '').strip()
         command = text.split()[0].split('@')[0].lower() if text else ''
+        if command=='/logs' or text in ('Логи','📋 Логи'):
+            self.log_pending(uid,cancel=True)
+            return log_view.home(self,uid)
+        if self.store.is_admin(uid) and self.log_pending(uid):
+            if text=='/cancel':
+                self.log_pending(uid,cancel=True)
+                return log_view.home(self,uid)
+            if command.startswith('/') or text in ('Вакансии','Непросмотренные','Статус','Помощь','⚙️ Параметры поиска','Параметры поиска'):
+                self.log_pending(uid,cancel=True)
+            else:
+                if not text.isascii() or not text.isdigit() or not 0<int(text)<2**63:
+                    event_log.OUTCOME.set('rejected')
+                    return self.sender(self.token,'sendMessage',chat_id=uid,text='Нужен числовой user ID. /cancel — отменить.')
+                self.log_pending(uid,cancel=True)
+                return log_view.callback(self,uid,'logs:for:'+str(int(text))+':0')
         if command in ('/start', '/settings') or text in ('Параметры поиска', '⚙️ Параметры поиска'):
             self.store.set_pending(uid, None)
             if command == '/start':
                 self.sender(self.token, 'sendMessage', chat_id=uid,
-                            text='Привет! Укажи названия вакансий и параметры поиска, затем включи рассылку. Твой профиль и история отделены от других пользователей.', reply_markup=self.keyboard(uid))
+                            text='Привет! Укажи названия вакансий и параметры поиска, затем включи рассылку. Твой профиль и история отделены от других пользователей.\nДля диагностики сохраняются технические события: кнопки, результаты и ошибки. Текст переписки, CV и значения параметров в журнал не записываются.', reply_markup=self.keyboard(uid))
             return search_settings.show(ctx, config, self.sender, self.store, uid)
         if command in ('/stop', '/repair', '/enable') or text in ('Выключить бота', 'Проверить бота', 'Включить бота'):
             return self.admin(uid, 'stop' if command == '/stop' or text == 'Выключить бота' else 'enable' if command == '/enable' or text == 'Включить бота' else 'check')
@@ -207,7 +320,9 @@ class App:
             return digest.show(ctx, config, self.sender, 'feed:list:0')
         if command == '/more' or text in ('Непросмотренные', 'Ещё 5 вакансий'):
             return browsing.unseen(ctx, config, self.sender)
-        return self.sender(self.token, 'sendMessage', chat_id=uid, text='«Параметры поиска» — твои роли, договор, география, зарплата и CV.\n«Непросмотренные» — карточки, которые ты ещё не открывал.\n/pause приостанавливает только твою рассылку. /cancel отменяет ввод.\nОтклики отправляешь самостоятельно.', reply_markup=self.keyboard(uid))
+        if text not in ('Помощь',) and command!='/help':
+            return self.sender(self.token,'sendMessage',chat_id=uid,text='Не понял сообщение. Выбери кнопку меню или /help.',reply_markup=self.keyboard(uid))
+        return self.sender(self.token, 'sendMessage', chat_id=uid, text='«Параметры поиска» — твои роли, договор, география, зарплата и CV.\n«Непросмотренные» — карточки, которые ты ещё не открывал.\n/pause приостанавливает только твою рассылку. /cancel отменяет ввод.\nОтклики отправляешь самостоятельно. Технические события хранятся для диагностики, без текста сообщений и содержимого CV.', reply_markup=self.keyboard(uid))
 
     def scan_user(self, uid):
         r = self.store.get(uid)
@@ -227,6 +342,7 @@ class App:
             # Bound failing scans too; a chat message must not trigger a retry storm.
             db.execute("INSERT OR REPLACE INTO meta VALUES('scan-at',?)", (str(time.time()),))
         jobs, stats = discovery.collect(ctx.ROOT, self.cache_root, self.sources, p)
+        self.log('scan',uid,result='error' if stats.get('errors') and not stats.get('sources_ok') else 'warning' if stats.get('errors') else 'ok',critical=bool(stats.get('errors') and not stats.get('sources_ok')))
         current = self.store.get(uid)
         if current['revision'] != r['revision'] or current['preferences']['paused']:
             return
@@ -289,6 +405,7 @@ class App:
                 except Exception as error:
                     # Logs contain types only, never Telegram tokens, CV references or profiles.
                     print('Profile scan failed:', type(error).__name__, flush=True)
+                    self.log('scan',record['user_id'],result='error',error=error,critical=True)
                     with digest.connect(self.store.account_root(record['user_id'])) as db:
                         db.execute("INSERT OR REPLACE INTO meta VALUES('profile-scan-error',?)", (json.dumps(dict(at=profiles.now(), type=type(error).__name__)),))
         finally:
@@ -354,6 +471,7 @@ def main(argv=None, service_root=None):
     parser.add_argument('command', choices=['run', 'once'], nargs='?', default='run')
     parser.add_argument('--data-dir', type=Path, default=None)
     parser.add_argument('--migrate-owner', action='store_true')
+    parser.add_argument('--admin-id', type=int, default=None, help='Private numeric Telegram user ID for the administrator')
     args = parser.parse_args(argv)
     service_root = Path(service_root or Path(__file__).parent)
     config_path = service_root / '.config.json'
@@ -370,17 +488,25 @@ def main(argv=None, service_root=None):
         except BlockingIOError:
             raise SystemExit('Another multi-user polling process uses this token')
         app = App(root, token)
+        admin_id = args.admin_id or (int(os.environ['TELEGRAM_ADMIN_ID']) if os.environ.get('TELEGRAM_ADMIN_ID') else config.get('chat_id'))
+        if admin_id is not None:
+            app.store.set_role(profiles.user_id(admin_id),'admin')
         if args.migrate_owner and config.get('chat_id'):
             app.migrate_owner(service_root, config['chat_id'])
         app.record_cv_health()
+        app.log('system')
         if args.command == 'once':
             app.scan_once()
             return
         base_commands = [dict(command=k, description=v) for k, v in [('settings', 'Параметры поиска и CV'), ('vacancies', 'Сохранённые вакансии'), ('more', 'Непросмотренные'), ('pause', 'Приостановить мою рассылку'), ('help', 'Помощь')]]
-        legacy.api(token, 'setMyCommands', commands=base_commands)
-        for admin_record in app.store.users():
-            if admin_record['role'] == 'admin':
-                legacy.api(token, 'setMyCommands', scope=dict(type='chat', chat_id=admin_record['user_id']), commands=base_commands + [dict(command=k, description=v) for k, v in [('status','Статус бота'),('repair','Проверить бота'),('stop','Остановить поиск и рассылку'),('enable','Включить поиск и рассылку')]])
+        try:
+            app.sender(token, 'setMyCommands', commands=base_commands)
+            for admin_record in app.store.users():
+                if admin_record['role'] == 'admin':
+                    app.sender(token, 'setMyCommands', scope=dict(type='chat', chat_id=admin_record['user_id']), commands=base_commands + [dict(command=k, description=v) for k, v in [('status','Статус бота'),('repair','Проверить бота'),('stop','Остановить поиск и рассылку'),('enable','Включить поиск и рассылку'),('logs','Технический журнал')]])
+        except Exception as error:
+            app.log('system',result='error',error=error,critical=True)
+            raise
         def maintenance():
             while True:
                 app.scan_once()
@@ -400,6 +526,7 @@ def main(argv=None, service_root=None):
                         app.record_cv_health()
                 except Exception as error:
                     print('CV metrics enrichment failed:', type(error).__name__, flush=True)
+                    app.log('metrics.enrichment',result='error',error=error,critical=True)
                 time.sleep(60)
         threading.Thread(target=metrics_maintenance, name='cv-description-cache', daemon=True).start()
         state_path = root / '.polling.json'
@@ -410,7 +537,7 @@ def main(argv=None, service_root=None):
                 if (service_root / '.reload-request').exists():
                     (service_root / '.reload-request').unlink()
                     os.execv(os.sys.executable, [os.sys.executable, str(service_root / 'bot.py'), 'run'])
-                updates = legacy.api(token, 'getUpdates', offset=state.get('offset', 0), timeout=25,
+                updates = app.sender(token, 'getUpdates', offset=state.get('offset', 0), timeout=25,
                                      allowed_updates=['message', 'callback_query'], limit=100)
                 for update in updates:
                     try:
@@ -422,14 +549,16 @@ def main(argv=None, service_root=None):
                         owner = query.get('from', {}) if query else msg.get('from', {})
                         uid = owner.get('id')
                         if msg.get('chat', {}).get('type') == 'private' and uid == msg['chat'].get('id'):
-                            legacy.api(token, 'sendMessage', chat_id=uid, text='Не удалось открыть этот экран. Попробуй /settings или /vacancies; сохранённые данные останутся в профиле.', reply_markup=app.keyboard(uid))
+                            app.sender(token, 'sendMessage', chat_id=uid, text='Не удалось открыть этот экран. Попробуй /settings или /vacancies; сохранённые данные останутся в профиле.' + ('\nКод события: EVT-'+str(error.event_id) if getattr(error,'event_id',None) else ''), reply_markup=app.keyboard(uid))
                     finally:
                         state['offset'] = update['update_id'] + 1
                         legacy.save(state_path, state)
                 legacy.save(root / '.health.json', dict(state='ok', heartbeat_at=profiles.now()))
+                app.notify_incidents()
                 backoff = 1
             except Exception as error:
                 print('Polling failed:', type(error).__name__, flush=True)
+                app.log('polling',result='error',error=error,critical=True)
                 time.sleep(backoff)
                 backoff = min(backoff*2, 30)
 

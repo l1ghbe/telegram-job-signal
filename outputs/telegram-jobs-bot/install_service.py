@@ -32,7 +32,7 @@ shutil.copyfile(source / 'diagnostics.py', root / 'diagnostics.py')
 shutil.copyfile(source / 'browser_settings.py', root / 'browser_settings.py')
 shutil.copyfile(source / 'browser_preflight.py', root / 'browser_preflight.py')
 shutil.copyfile(source / 'cancellation.py', root / 'cancellation.py')
-for name in ['digest.py', 'collector.py', 'portals.py', 'browsing.py', 'rescue.py', 'job-sources.json', 'application_docs.py', 'matching.py', 'motivation.py', 'profiles.py', 'search_settings.py', 'search_match.py', 'discovery.py', 'product.py', 'job_description.py', 'metrics_backfill.py', 'cv_scoring.py', 'presentation.py']:
+for name in ['digest.py', 'collector.py', 'portals.py', 'browsing.py', 'rescue.py', 'job-sources.json', 'application_docs.py', 'matching.py', 'motivation.py', 'profiles.py', 'search_settings.py', 'search_match.py', 'discovery.py', 'product.py', 'job_description.py', 'metrics_backfill.py', 'cv_scoring.py', 'presentation.py', 'event_log.py', 'log_view.py']:
     shutil.copyfile(source / name, root / name)
 if args.multi_user:
     (root / '.multiuser.json').write_text(json.dumps({'enabled': True, 'migrate_owner': args.migrate_owner}))

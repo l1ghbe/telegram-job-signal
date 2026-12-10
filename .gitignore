@@ -50,3 +50,4 @@ users-state/
 .owner-migrated
 .owner-cv-source.json
 cv-facts.json
+**/technical-events*.jsonl
