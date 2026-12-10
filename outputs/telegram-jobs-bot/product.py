@@ -24,7 +24,7 @@ import ui
 from zoneinfo import ZoneInfo
 
 KEYBOARD = {'keyboard': [[{'text': 'Вакансии'}, {'text': 'Непросмотренные'}],
-                         [{'text': '⚙️ Параметры поиска'}], [{'text': 'Статус'}, {'text': 'Помощь'}]],
+                         [{'text': '⚙️ Параметры поиска'}], [{'text': 'Помощь'}]],
             'resize_keyboard': True, 'is_persistent': True}
 
 
@@ -40,12 +40,47 @@ class App:
         self.cache_root.mkdir(exist_ok=True, mode=0o700)
         self.scan_wakeup = threading.Event()
         self.ack_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix='callback-ack')
+        marker = self.root / '.owner-migrated'
+        if marker.exists():
+            self.store.set_role(int(marker.read_text()), 'admin')
+
+    @property
+    def service_enabled(self):
+        path = self.root / '.service-control.json'
+        return not path.exists() or json.loads(path.read_text()).get('enabled') is True
+
+    def keyboard(self, uid):
+        result = json.loads(json.dumps(KEYBOARD))
+        if self.store.is_admin(uid):
+            result['keyboard'] += [[{'text': 'Статус'}, {'text': 'Проверить бота'}],
+                                   [{'text': 'Выключить бота' if self.service_enabled else 'Включить бота'}]]
+        return result
+
+    def denied(self, uid, message_id=None):
+        ctx, config = self.context(uid)
+        return ui.panel(ctx, config, self.sender, 'Эта функция доступна только администратору.', search_settings.BACK, message_id, key='access', reuse=message_id is not None)
+
+    def admin(self, uid, action, message_id=None):
+        if not self.store.is_admin(uid):
+            return self.denied(uid, message_id)
+        ctx, config = self.context(uid)
+        if action in ('status', 'check'):
+            return self.status(uid, message_id)
+        if action == 'stop':
+            return ui.panel(ctx, config, self.sender, 'Остановить поиск и рассылку для всех пользователей?\nНастройки и команды останутся доступны, чтобы можно было включить бота обратно.',
+                            {'inline_keyboard': [[{'text': 'Остановить', 'callback_data': 'admin:stop_confirm'}, {'text': 'Отмена', 'callback_data': 'admin:status'}]]}, message_id, key='admin')
+        if action in ('stop_confirm', 'enable'):
+            legacy.save(self.root / '.service-control.json', dict(enabled=action == 'enable', changed_at=profiles.now()))
+            self.scan_wakeup.set()
+            return self.sender(self.token, 'sendMessage', chat_id=uid, text='Поиск и рассылка включены.' if action == 'enable' else 'Поиск и рассылка остановлены. Команды и настройки доступны.', reply_markup=self.keyboard(uid))
+        return self.denied(uid, message_id)
 
     def context(self, uid):
         record = self.store.ensure(uid)
         root = self.store.account_root(uid)
         context = SimpleNamespace(ROOT=root, api=self.sender, formatted=legacy.formatted,
                                   USER_ID=uid,
+                                  ADMIN=record['role'] == 'admin', CV_META=record['cv'],
                                   SEARCH_PROFILE=record['preferences'], MULTIUSER=True,
                                   CONTROL=root / '.control.json', OUTBOX=root / 'work/telegram-outbox')
         marker = self.root / '.owner-migrated'
@@ -57,6 +92,8 @@ class App:
             if context.OWNER_DOCUMENTS and facts_path.exists():
                 try:
                     context.CV_FACTS = json.loads(facts_path.read_text())
+                    if not context.CV_META and context.CV_FACTS.get('source_pdf'):
+                        context.CV_META = dict(name=Path(context.CV_FACTS['source_pdf']).name, uploaded_at=context.CV_FACTS.get('uploaded_at'))
                 except (OSError, ValueError):
                     pass
         return context, dict(token=self.token, chat_id=uid)
@@ -68,6 +105,8 @@ class App:
             pass
 
     def status(self, uid, message_id=None):
+        if not self.store.is_admin(uid):
+            return self.denied(uid, message_id)
         ctx, config = self.context(uid)
         record = self.store.get(uid)
         with digest.connect(ctx.ROOT) as db:
@@ -100,7 +139,11 @@ class App:
                 text += '\nОжидают описания / оценки перед доставкой: ' + str(cv_health.get('awaiting_score', 0))
         text += '\nВсего сохранено: ' + str(total)
         text += '\n\nИсточники: настроенные ATS работодателей, Just Join IT, No Fluff Jobs, RocketJobs. Это не весь рынок. Для фоновой работы сервер должен быть включён и подключён к интернету.'
-        return ui.panel(ctx, config, self.sender, text, digest.HOME, message_id, key='status', reuse=message_id is not None)
+        text += '\nПоиск и рассылка: ' + ('включены' if self.service_enabled else 'остановлены администратором')
+        keys = dict(inline_keyboard=[[dict(text='Проверить бота', callback_data='admin:check')],
+                                    [dict(text='Выключить бота' if self.service_enabled else 'Включить бота', callback_data='admin:stop' if self.service_enabled else 'admin:enable')],
+                                    [dict(text='⚙️ Параметры поиска', callback_data='settings:home')]])
+        return ui.panel(ctx, config, self.sender, text, keys, message_id, key='status', reuse=message_id is not None)
 
     def handle(self, update):
         query = update.get('callback_query')
@@ -117,6 +160,8 @@ class App:
         if query:
             self.ack_pool.submit(self.safe_ack, query['id'])
             action = query.get('data', '')
+            if action.startswith('admin:'):
+                return self.admin(uid, action.split(':', 1)[1], mid)
             if action.startswith('settings:'):
                 result = search_settings.callback(ctx, config, self.sender, self.store, uid, action, mid)
                 self.scan_wakeup.set()
@@ -135,7 +180,7 @@ class App:
             if action == 'feed:more':
                 return browsing.unseen(ctx, config, self.sender, mid)
             if action in ('home:status', 'repair:check', 'repair:restart'):
-                return self.status(uid, mid)
+                return self.admin(uid, 'check', mid)
             return search_settings.show(ctx, config, self.sender, self.store, uid, mid)
         text = msg.get('text', '').strip()
         command = text.split()[0].split('@')[0].lower() if text else ''
@@ -143,12 +188,14 @@ class App:
             self.store.set_pending(uid, None)
             if command == '/start':
                 self.sender(self.token, 'sendMessage', chat_id=uid,
-                            text='Привет! Укажи названия вакансий и параметры поиска, затем включи рассылку. Твой профиль и история отделены от других пользователей.', reply_markup=KEYBOARD)
+                            text='Привет! Укажи названия вакансий и параметры поиска, затем включи рассылку. Твой профиль и история отделены от других пользователей.', reply_markup=self.keyboard(uid))
             return search_settings.show(ctx, config, self.sender, self.store, uid)
-        if command == '/stop':
+        if command in ('/stop', '/repair', '/enable') or text in ('Выключить бота', 'Проверить бота', 'Включить бота'):
+            return self.admin(uid, 'stop' if command == '/stop' or text == 'Выключить бота' else 'enable' if command == '/enable' or text == 'Включить бота' else 'check')
+        if command == '/pause':
             self.store.update(uid, paused=True)
             self.store.set_pending(uid, None)
-            return self.sender(self.token, 'sendMessage', chat_id=uid, text='Твоя рассылка приостановлена. Включить снова можно в параметрах поиска.', reply_markup=KEYBOARD)
+            return self.sender(self.token, 'sendMessage', chat_id=uid, text='Твоя рассылка приостановлена. Включить снова можно в параметрах поиска.', reply_markup=self.keyboard(uid))
         if text in ('Вакансии', 'Непросмотренные', 'Статус', 'Помощь') or command in ('/vacancies', '/more', '/status', '/help'):
             self.store.set_pending(uid, None)
         elif search_settings.message(ctx, config, self.sender, self.store, uid, msg):
@@ -160,7 +207,7 @@ class App:
             return digest.show(ctx, config, self.sender, 'feed:list:0')
         if command == '/more' or text in ('Непросмотренные', 'Ещё 5 вакансий'):
             return browsing.unseen(ctx, config, self.sender)
-        return self.sender(self.token, 'sendMessage', chat_id=uid, text='«Параметры поиска» — твои роли, договор, география, зарплата и CV.\n«Непросмотренные» — карточки, которые ты ещё не открывал.\n/stop приостанавливает только твою рассылку. /cancel отменяет ввод.\nСейчас подключены ATS работодателей, IT-порталы и RocketJobs для бизнеса/HR; отклики отправляешь самостоятельно.', reply_markup=KEYBOARD)
+        return self.sender(self.token, 'sendMessage', chat_id=uid, text='«Параметры поиска» — твои роли, договор, география, зарплата и CV.\n«Непросмотренные» — карточки, которые ты ещё не открывал.\n/pause приостанавливает только твою рассылку. /cancel отменяет ввод.\nОтклики отправляешь самостоятельно.', reply_markup=self.keyboard(uid))
 
     def scan_user(self, uid):
         r = self.store.get(uid)
@@ -197,6 +244,8 @@ class App:
         self.deliver(uid, r['revision'])
 
     def deliver(self, uid, revision=None):
+        if not self.service_enabled:
+            return
         record = self.store.get(uid)
         if record['preferences']['paused'] or revision is not None and record['revision'] != revision:
             return
@@ -215,11 +264,13 @@ class App:
             if not entries:
                 return
             latest = self.store.get(uid)
-            if latest['preferences']['paused'] or latest['revision'] != record['revision']:
+            if not self.service_enabled or latest['preferences']['paused'] or latest['revision'] != record['revision']:
                 return
             browsing.publish(ctx, config, self.sender, entries)
 
     def scan_once(self):
+        if not self.service_enabled:
+            return
         if not self.scan_lock.acquire(blocking=False):
             return
         try:
@@ -295,6 +346,7 @@ class App:
             legacy.save(self.root / '.polling.json', {'offset': offset})
         marker.write_text(str(uid))
         os.chmod(marker, 0o600)
+        self.store.set_role(uid, 'admin')
 
 
 def main(argv=None, service_root=None):
@@ -324,9 +376,11 @@ def main(argv=None, service_root=None):
         if args.command == 'once':
             app.scan_once()
             return
-        legacy.api(token, 'setMyCommands', commands=[dict(command=k, description=v) for k, v in
-            [('settings', 'Параметры поиска и CV'), ('vacancies', 'Сохранённые вакансии'),
-             ('more', 'Непросмотренные'), ('status', 'Результаты проверки'), ('stop', 'Приостановить мою рассылку'), ('help', 'Помощь')]])
+        base_commands = [dict(command=k, description=v) for k, v in [('settings', 'Параметры поиска и CV'), ('vacancies', 'Сохранённые вакансии'), ('more', 'Непросмотренные'), ('pause', 'Приостановить мою рассылку'), ('help', 'Помощь')]]
+        legacy.api(token, 'setMyCommands', commands=base_commands)
+        for admin_record in app.store.users():
+            if admin_record['role'] == 'admin':
+                legacy.api(token, 'setMyCommands', scope=dict(type='chat', chat_id=admin_record['user_id']), commands=base_commands + [dict(command=k, description=v) for k, v in [('status','Статус бота'),('repair','Проверить бота'),('stop','Остановить поиск и рассылку'),('enable','Включить поиск и рассылку')]])
         def maintenance():
             while True:
                 app.scan_once()
@@ -341,7 +395,7 @@ def main(argv=None, service_root=None):
             while True:
                 try:
                     ctx, _ = app.context(int(marker.read_text()))
-                    if getattr(ctx, 'OWNER_DOCUMENTS', False):
+                    if app.service_enabled and getattr(ctx, 'OWNER_DOCUMENTS', False):
                         metrics_backfill.backfill(ctx.ROOT, limit=5, workers=2)
                         app.record_cv_health()
                 except Exception as error:
@@ -368,7 +422,7 @@ def main(argv=None, service_root=None):
                         owner = query.get('from', {}) if query else msg.get('from', {})
                         uid = owner.get('id')
                         if msg.get('chat', {}).get('type') == 'private' and uid == msg['chat'].get('id'):
-                            legacy.api(token, 'sendMessage', chat_id=uid, text='Не удалось открыть этот экран. Попробуй /settings или /vacancies; сохранённые данные останутся в профиле.', reply_markup=KEYBOARD)
+                            legacy.api(token, 'sendMessage', chat_id=uid, text='Не удалось открыть этот экран. Попробуй /settings или /vacancies; сохранённые данные останутся в профиле.', reply_markup=app.keyboard(uid))
                     finally:
                         state['offset'] = update['update_id'] + 1
                         legacy.save(state_path, state)

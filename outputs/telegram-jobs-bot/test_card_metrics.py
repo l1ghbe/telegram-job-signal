@@ -20,7 +20,7 @@ class CardMetricsTests(unittest.TestCase):
         text = application_docs.card_metrics(dict(description=JD), FACTS)
         self.assertIn('75% (3/4)', text)
         self.assertIn('GraphQL', text)
-        self.assertIn('2026-12-08', text)
+        self.assertEqual(cv_scoring.score(dict(description=JD), FACTS)['cv_version'], '2026-12-08')
 
     def test_full_jd_cv_access_error_is_not_a_missing_description(self):
         with patch.object(matching, 'SOURCE', Path('/definitely-missing-cv-facts.json')):
@@ -39,7 +39,7 @@ class CardMetricsTests(unittest.TestCase):
     def test_short_denominator_is_labeled_as_limited(self):
         text = application_docs.card_metrics(dict(description='React TypeScript ' + 'Build applications. ' * 30), FACTS)
         self.assertIn('100% (2/2)', text)
-        self.assertIn('Мало проверяемых терминов', text)
+        self.assertIn('Оценка предварительная', text)
 
     def test_no_dictionary_terms_is_distinct_from_no_jd(self):
         text = application_docs.card_metrics(dict(description='Manage budgets and logistics. ' * 20), FACTS)

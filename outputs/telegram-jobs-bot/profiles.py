@@ -45,6 +45,8 @@ class Store:
                 user_id INTEGER PRIMARY KEY, preferences TEXT NOT NULL, pending TEXT,
                 cv TEXT, revision INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL)''')
             columns = {row[1] for row in db.execute('PRAGMA table_info(profiles)')}
+            if 'role' not in columns:
+                db.execute("ALTER TABLE profiles ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
             for name in ('first_name', 'last_name', 'username', 'display_name', 'last_seen_at'):
                 if name not in columns:
                     db.execute('ALTER TABLE profiles ADD COLUMN ' + name + ' TEXT')
@@ -82,6 +84,16 @@ class Store:
         self.ensure(uid)
         with self.connect() as db:
             db.execute('UPDATE profiles SET pending=? WHERE user_id=?', (field, uid))
+
+    def set_role(self, uid, role):
+        if role not in ('user', 'admin'):
+            raise ValueError('Invalid account role')
+        self.ensure(uid)
+        with self.connect() as db:
+            db.execute('UPDATE profiles SET role=? WHERE user_id=?', (role, uid))
+
+    def is_admin(self, uid):
+        return self.ensure(uid)['role'] == 'admin'
 
     def record_identity(self, uid, telegram_user):
         """Mutable labels from Telegram; only numeric uid is used for ownership."""

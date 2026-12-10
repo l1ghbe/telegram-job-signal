@@ -146,7 +146,10 @@ def callback(bot, config, sender, store, uid, action, message_id=None):
             keys.append([dict(text='📥 Посмотреть / скачать CV', callback_data='settings:download')])
             keys.append([dict(text='Убрать CV из профиля', callback_data='settings:remove_cv')])
         keys += BACK['inline_keyboard']
-        return send(bot, config, sender, '📄 МОЁ CV\n\n' + (r['cv']['name'] if r['cv'] else 'Файл ещё не загружен.') + '\nОтправь документ PDF или DOCX до 200 КБ. Новый файл заменит предыдущий в профиле.\nБот хранит личную ссылку file_id на документ в Telegram; файл доступен только в твоём профиле. Текст CV пока не анализируется автоматически.', {'inline_keyboard': keys}, message_id)
+        import presentation
+        cv_date = presentation.date((r['cv'] or {}).get('uploaded_at'), r['preferences']['timezone'])
+        cv_stamp = ('\nЗагружено: ' + cv_date) if cv_date else ''
+        return send(bot, config, sender, '📄 МОЁ CV\n\n' + (r['cv']['name'] if r['cv'] else 'Файл ещё не загружен.') + cv_stamp + '\nОтправь документ PDF или DOCX до 200 КБ. Новый файл заменит предыдущий в профиле.\nБот хранит личную ссылку file_id на документ в Telegram; файл доступен только в твоём профиле. Текст CV пока не анализируется автоматически.', {'inline_keyboard': keys}, message_id)
     elif sub == 'download':
         cv = store.get(uid)['cv']
         if not cv:
@@ -171,7 +174,7 @@ def message(bot, config, sender, store, uid, msg):
         return True
     doc = msg.get('document')
     if doc:
-        name = PurePath(doc.get('file_name', 'CV')).name.replace('\\', '_')[:160]
+        name = PurePath(doc.get('file_name', 'CV')).name.replace('\\', '_')[:255]
         suffix = PurePath(name).suffix.lower()
         mime = doc.get('mime_type', '')
         if suffix not in ('.pdf', '.docx') or mime not in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/octet-stream'):
@@ -182,7 +185,7 @@ def message(bot, config, sender, store, uid, msg):
             send(bot, config, sender, 'Допустим PDF/DOCX до 200 КБ с известным размером. Текущий файл сохранён без изменений.')
             return True
         store.set_cv(uid, dict(file_id=doc['file_id'], unique_id=doc.get('file_unique_id'), name=name,
-                              size=size, uploaded_at=dt.datetime.now(dt.timezone.utc).isoformat()))
+                              size=size, uploaded_at=(dt.datetime.fromtimestamp(msg['date'], dt.timezone.utc).isoformat() if isinstance(msg.get('date'), int) else dt.datetime.now(dt.timezone.utc).isoformat())))
         send(bot, config, sender, '✅ CV сохранено. Получить файл обратно можно в «Параметры поиска → Моё CV».')
         return True
     field = record['pending']

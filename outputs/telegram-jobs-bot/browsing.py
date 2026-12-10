@@ -63,7 +63,7 @@ def show(bot, config, sender, cid, index, message_id, prefix=''):
     index = min(max(index, 0), len(entries) - 1)
     row = entries[index]
     job = json.loads(row['data'])
-    text = digest.card(job, row['decision'], row['decided_at'], include_metrics=not getattr(bot, 'MULTIUSER', False) or getattr(bot, 'OWNER_DOCUMENTS', False), cv_facts=getattr(bot, 'CV_FACTS', None)) + ('\n\n' + prefix if prefix else '')
+    text = digest.card(job, row['decision'], row['decided_at'], include_metrics=not getattr(bot, 'MULTIUSER', False) or getattr(bot, 'OWNER_DOCUMENTS', False), cv_facts=getattr(bot, 'CV_FACTS', None), cv_meta=getattr(bot, 'CV_META', None), timezone=getattr(bot, 'SEARCH_PROFILE', {}).get('timezone', 'Europe/Warsaw')) + ('\n\n' + prefix if prefix else '')
     text += '\n\n📑 Вакансия ' + str(index + 1) + ' из ' + str(len(entries))
     base = cid + ':' + str(index)
     keys = [[{'text': '↗ Открыть вакансию', 'url': job['url']}],

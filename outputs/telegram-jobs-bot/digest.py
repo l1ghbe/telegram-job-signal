@@ -174,10 +174,11 @@ def ingest(root, batch):
     return count
 
 
-LABELS = {'new': '🆕 Не отмечено', 'applied': '✅ Откликнулся', 'declined': '🚫 Не интересно'}
+LABELS = {'new': '📝 Ожидает твоего решения', 'applied': '✅ Откликнулся', 'declined': '🚫 Не интересно'}
 
 
-def card(job, decision='new', decided_at=None, include_metrics=True, cv_facts=None):
+def card(job, decision='new', decided_at=None, include_metrics=True, cv_facts=None, cv_meta=None, timezone='Europe/Warsaw'):
+    import presentation
     try:
         if include_metrics:
             import application_docs
@@ -186,13 +187,14 @@ def card(job, decision='new', decided_at=None, include_metrics=True, cv_facts=No
             metrics = ''
     except (OSError, ImportError, ValueError):
         metrics = 'ATS-ориентир временно недоступен.'
-    published = job.get('published_label') or 'дата публикации не указана'
+    published = presentation.publication(job, timezone)
     return ('💼 ' + job['company'] + ' · ' + job['role'] + '\n\n'
             '🕒 ' + published + '\n📍 ' + job['location'] + ' · ' + job.get('format', 'уточнить формат')
             + '\n💰 ' + job.get('salary', 'Вилка не опубликована') + ' · ' + job.get('contract', 'договор уточнить')
             + '\n🛠 ' + job.get('stack', '')
             + ('\n📌 ' + job['note'] if job.get('note') else '')
-            + metrics + '\n\n' + LABELS[decision] + (' · ' + decided_at[:16].replace('T', ' ') if decided_at else '')
+            + metrics + presentation.cv_line(cv_meta, timezone)
+            + '\n\n' + LABELS[decision] + (' · ' + presentation.date(decided_at, timezone) if presentation.date(decided_at, timezone) else '')
             + '\n\n' + job['url'])
 
 

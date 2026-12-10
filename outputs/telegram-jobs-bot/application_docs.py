@@ -88,9 +88,7 @@ def card_metrics(job, facts=None):
         return '\n\n📊 ATS-ориентир CV: в описании нет терминов, которые умеет проверять текущая методика.\nЧисловая оценка не рассчитана; это не 0% соответствия.'
     return ('\n\n📊 ATS-ориентир CV: '+str(round(m['percent']))+'% ('+str(len(m['supported']))+'/'+str(len(m['terms']))+')'
             +'\nНе подтверждены: '+(', '.join(m['missing'][:8]) or 'нет среди проверенных терминов')
-            + ('\nCV: ' + str(facts['source_version']) if facts.get('source_version') else '')
-            + ('\nМало проверяемых терминов: прочие требования этим процентом не оценены.' if len(m['terms']) < 5 else '')
-            +'\nЛокальное покрытие терминов; не оценка ATS работодателя.')
+            + ('\nОценка предварительная: мало данных в требованиях.' if len(m['terms']) < 5 else ''))
 
 
 def quality(manifest, kind):

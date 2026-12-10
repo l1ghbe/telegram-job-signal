@@ -148,7 +148,7 @@ class ProductTests(unittest.TestCase):
         for uid in (101, 202):
             self.app.store.ensure(uid)
             self.app.store.update(uid, roles=['Developer'], paused=False)
-        self.app.handle(self.message(101, '/stop'))
+        self.app.handle(self.message(101, '/pause'))
         self.assertTrue(self.app.store.get(101)['preferences']['paused'])
         self.assertFalse(self.app.store.get(202)['preferences']['paused'])
 
