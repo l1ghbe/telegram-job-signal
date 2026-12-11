@@ -171,6 +171,24 @@ class RecallTests(unittest.TestCase):
             self.assertNotIn('via_incubator', snapshot)
             self.assertNotIn('инкубатор', matched[0]['note'])
 
+    def test_manual_pagination_does_not_inherit_the_automatic_cursor(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cache = root / 'public'
+            cache.mkdir()
+            job = candidate()
+            discovery.CACHE.clear()
+            def page(kind, url, cache, cursor):
+                return [job], [], dict(cursor=cursor + 2, complete=False, pages=3)
+            with patch.object(discovery, 'portal_queries', return_value=[('jj', 'https://example.test/list')]), \
+                 patch.object(portals, 'listing_slice', side_effect=page) as pages, \
+                 patch.object(portals, 'candidate', side_effect=lambda kind, raw: dict(raw)), \
+                 patch.object(portals, 'detail', return_value=parsed(job)):
+                discovery.collect(root, cache, [], preferences(_search_mode='auto'))
+                discovery.collect(root, cache, [], preferences(_search_mode='manual'))
+                discovery.collect(root, cache, [], preferences(_search_mode='auto'))
+            self.assertEqual([call.args[3] for call in pages.call_args_list], [2, 4])
+
     def test_replaced_owner_cv_is_parsed_before_job_delivery(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

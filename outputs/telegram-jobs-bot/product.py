@@ -119,8 +119,8 @@ class App:
                 text += '\nУже сохранено по текущим параметрам: ' + str(stats.get('saved_matches', 0)) + '; непросмотренных: ' + str(stats.get('unseen_saved', 0)) + '.'
                 if stats.get('awaiting_metrics'):
                     text += '\nЕщё ожидают полного описания или расчёта по текущему CV: ' + str(stats['awaiting_metrics']) + '.'
-                if stats.get('listing_sweep_pending') or stats.get('detail_remaining'):
-                    text += '\nОбход ещё не полный: оставшиеся страницы и описания проверяются следующими проходами.'
+                if stats.get('listing_sweep_pending') or stats.get('detail_remaining') or stats.get('query_variants_deferred'):
+                    text += '\nОбход ещё не полный. Повторный ручной поиск продолжит оставшиеся страницы, запросы и описания с сохранённой позиции.'
                 reasons = {}
                 for group in ('prefilter_rejections', 'detail_rejections'):
                     for reason, count in stats.get(group, {}).items():
@@ -363,7 +363,7 @@ class App:
                 # Only the migrated owner may use their own historical facts until uploading a new CV.
                 if getattr(ctx, 'OWNER_DOCUMENTS', False):
                     return browsing.callback(ctx, config, self.sender, action, mid)
-                return ui.panel(ctx, config, self.sender, 'Персональная генерация документов появится после подключения анализа твоего CV. Загрузить или скачать исходное CV можно в параметрах поиска.', search_settings.BACK, mid, key='feed')
+                return ui.panel(ctx, config, self.sender, 'Соответствие текущего CV рассчитывается в карточках. Генерация адаптированных файлов из новой загрузки пока не подключена. Загрузить или скачать исходное CV можно в параметрах поиска.', search_settings.BACK, mid, key='feed')
             if action.startswith('browse:'):
                 return browsing.callback(ctx, config, self.sender, action, mid)
             if action.startswith('feed:mark:'):

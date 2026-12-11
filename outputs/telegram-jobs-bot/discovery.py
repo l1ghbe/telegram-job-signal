@@ -203,17 +203,20 @@ def collect(root, cache_root, sources, p):
     with digest.connect(root) as db:
         db.execute('CREATE TABLE IF NOT EXISTS profile_checks (url TEXT PRIMARY KEY, fingerprint TEXT, retry_at REAL)')
         previous = {r['url']: dict(r) for r in db.execute('SELECT * FROM profile_checks')}
-        cursors = {r['key']: r['value'] for r in db.execute("SELECT key,value FROM meta WHERE key LIKE 'listing-cursor:%' OR key='listing-query-offset'")}
+        cursors = {r['key']: r['value'] for r in db.execute("SELECT key,value FROM meta WHERE key LIKE 'listing-cursor:%' OR key LIKE 'listing-query-offset%'")}
         delivered = {r['url'] for r in db.execute('SELECT url FROM vacancies WHERE sent_at IS NOT NULL')}
     terms = query_terms(p)
-    offset = int(cursors.get('listing-query-offset', 0)) % max(1, len(terms))
+    mode = p.get('_search_mode', 'all')
+    offset_key = 'listing-query-offset:' + mode
+    offset = int(cursors.get(offset_key, 0)) % max(1, len(terms))
     queries = portal_queries(p, offset)
+    stats['query_variants_deferred'] = max(0, len(terms) - QUERY_BUDGET)
     with digest.connect(root) as db:
-        db.execute("INSERT OR REPLACE INTO meta VALUES('listing-query-offset',?)", (str((offset + QUERY_BUDGET) % max(1, len(terms))),))
+        db.execute('INSERT OR REPLACE INTO meta VALUES(?,?)', (offset_key, str((offset + QUERY_BUDGET) % max(1, len(terms)))))
     selected = {}
     portal_ok, portal_failed, unique = set(), set(), set()
     def fetch_listing(kind, url):
-        key = 'listing-cursor:' + hashlib.sha256(url.encode()).hexdigest()
+        key = 'listing-cursor:' + mode + ':' + hashlib.sha256(url.encode()).hexdigest()
         cursor = int(cursors.get(key, 2))
         raw, failures, progress = cached('listing:' + url + ':' + str(cursor), lambda: portals.listing_slice(kind, url, cache_root, cursor))
         return key, raw, failures, progress
