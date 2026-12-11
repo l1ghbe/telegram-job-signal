@@ -1,5 +1,6 @@
 """Private search profiles. No user-controlled filesystem paths or shared inboxes."""
 import copy
+import hashlib
 from contextlib import contextmanager
 import datetime as dt
 import json
@@ -7,6 +8,7 @@ import os
 import re
 import sqlite3
 import unicodedata
+import uuid
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pathlib import Path
 
@@ -24,7 +26,7 @@ DEFAULT = dict(roles=[], technologies=[], contracts=[], modes=[], countries=[], 
                levels=[], languages=[], excluded=[], salary_min=None, salary_max=None,
                currency='PLN', period='month', technology_match='all', include_unknown_salary=True,
                include_unknown_contract=True, remote_europe=False, via_incubator=False, delivery_all_day=False,
-               delivery_start='08:00', delivery_end='23:00', timezone='Europe/Warsaw', paused=True)
+               delivery_start='08:00', delivery_end='23:00', timezone='Europe/Warsaw', paused=True, manual_unknown_date=True)
 
 
 def now():
@@ -35,6 +37,14 @@ def user_id(value):
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ValueError('Invalid private user ID')
     return value
+
+
+def cv_ref(document):
+    if not document:
+        return None
+    identity = document.get('unique_id') or document['file_id']
+    version = document.get('version') or document.get('uploaded_at') or ''
+    return hashlib.sha256((identity + '\n' + version).encode()).hexdigest()
 
 
 class Store:
@@ -49,6 +59,9 @@ class Store:
             columns = {row[1] for row in db.execute('PRAGMA table_info(profiles)')}
             if 'role' not in columns:
                 db.execute("ALTER TABLE profiles ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
+            if 'cv_generation' not in columns:
+                db.execute('ALTER TABLE profiles ADD COLUMN cv_generation INTEGER NOT NULL DEFAULT 0')
+                db.execute('UPDATE profiles SET cv_generation=1 WHERE cv IS NOT NULL')
             for name in ('first_name', 'last_name', 'username', 'display_name', 'last_seen_at'):
                 if name not in columns:
                     db.execute('ALTER TABLE profiles ADD COLUMN ' + name + ' TEXT')
@@ -144,10 +157,47 @@ class Store:
                 raise ValueError('CV должно быть не больше 200 КБ.')
             if not isinstance(document.get('file_id'), str) or not document['file_id']:
                 raise ValueError('Требуется ссылка на документ Telegram.')
+            document = dict(document, version=uuid.uuid4().hex)
         self.ensure(uid)
         with self.connect() as db:
-            db.execute('UPDATE profiles SET cv=?,pending=NULL,revision=revision+1,updated_at=? WHERE user_id=?',
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('UPDATE profiles SET cv=?,pending=NULL,cv_generation=cv_generation+1,revision=revision+1,updated_at=? WHERE user_id=?',
                        (json.dumps(document) if document else None, now(), uid))
+            (self.account_root(uid) / '.cv-analysis.json').unlink(missing_ok=True)
+
+    def cv_analysis(self, uid, document):
+        if not document:
+            return dict(state='missing')
+        key = cv_ref(document)
+        try:
+            data = json.loads((self.account_root(uid) / '.cv-analysis.json').read_text())
+            if isinstance(data, dict) and data.get('user_id') == uid and data.get('source_key') == key:
+                if data.get('state') not in ('pending', 'processing', 'ready', 'error'):
+                    return dict(state='pending', source_key=key)
+                if data['state'] == 'ready':
+                    facts = data.get('facts')
+                    if not isinstance(facts, dict) or facts.get('telegram_cv_ref_hash') != key or not isinstance(facts.get('raw_text'), str) or not 80 <= len(facts['raw_text']) <= 200000:
+                        return dict(state='pending', source_key=key)
+                return data
+        except (OSError, ValueError, TypeError):
+            pass
+        return dict(state='pending', source_key=key)
+
+    def save_cv_analysis(self, uid, key, data):
+        """Publish analysis only while this exact upload still belongs to this user."""
+        user_id(uid)
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT cv FROM profiles WHERE user_id=?', (uid,)).fetchone()
+            current = json.loads(row['cv']) if row and row['cv'] else None
+            if not current or cv_ref(current) != key:
+                return False
+            path = self.account_root(uid) / '.cv-analysis.json'
+            temp = path.with_suffix('.tmp')
+            temp.write_text(json.dumps(dict(data, source_key=key, user_id=uid), ensure_ascii=True))
+            os.chmod(temp, 0o600)
+            temp.replace(path)
+        return True
 
     def users(self):
         with self.connect() as db:
@@ -199,7 +249,7 @@ def validate(p):
         raise ValueError('Unknown technology matching mode')
     if p['currency'] not in ('PLN', 'EUR', 'USD', 'GBP') or p['period'] not in ('month', 'year', 'hour'):
         raise ValueError('Неизвестная валюта или период.')
-    for field in ('include_unknown_salary', 'include_unknown_contract', 'remote_europe', 'via_incubator', 'delivery_all_day', 'paused'):
+    for field in ('include_unknown_salary', 'include_unknown_contract', 'remote_europe', 'via_incubator', 'delivery_all_day', 'paused', 'manual_unknown_date'):
         if not isinstance(p[field], bool):
             raise ValueError('Ожидалось да/нет.')
 

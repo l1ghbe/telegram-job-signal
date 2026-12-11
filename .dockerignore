@@ -12,3 +12,8 @@
 work
 snapshot
 **/technical-events*.jsonl
+**/.cv-vendor
+**/.cv-analysis.json
+**/cv-facts.json
+**/.owner-cv-source.json
+**/.cv-parse-*

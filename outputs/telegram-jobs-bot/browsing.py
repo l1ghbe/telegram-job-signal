@@ -67,7 +67,30 @@ def show(bot, config, sender, cid, index, message_id, prefix=''):
     index = min(max(index, 0), len(entries) - 1)
     row = entries[index]
     job = json.loads(row['data'])
-    text = digest.card(job, row['decision'], row['decided_at'], include_metrics=not getattr(bot, 'MULTIUSER', False) or getattr(bot, 'OWNER_DOCUMENTS', False), cv_facts=getattr(bot, 'CV_FACTS', None), cv_meta=getattr(bot, 'CV_META', None), timezone=getattr(bot, 'SEARCH_PROFILE', {}).get('timezone', 'Europe/Warsaw'))
+    if getattr(bot, 'CV_REQUIRED', False):
+        facts = getattr(bot, 'CV_FACTS', None)
+        waiting = 'Разбираю текущую версию CV. Карточка появится после расчёта соответствия.'
+        if facts:
+            import cv_scoring
+            ready = cv_scoring.prepare(bot.ROOT, facts, [row])
+            if ready:
+                row = ready[0]
+                job = json.loads(row['data'])
+                waiting = None
+            else:
+                import application_docs
+                waiting = 'Для карточки ещё не удалось рассчитать соответствие текущему CV.' + application_docs.card_metrics(job, facts)
+        elif getattr(bot, 'CV_STATE', '') == 'error':
+            waiting = 'Не удалось разобрать текущее CV. ' + getattr(bot, 'CV_ERROR', '')
+        if waiting:
+            return ui.panel(bot, config, sender, waiting, {'inline_keyboard': [
+                [dict(text='Обновить карточку', callback_data='browse:open:' + cid + ':' + str(index))],
+                [dict(text='Моё CV', callback_data='settings:cv')],
+                [dict(text='Открыть вакансию на сайте', url=job['url'])]]}, message_id, key='collection-' + cid)
+    if not getattr(bot, 'IS_CURRENT', lambda: True)():
+        return ui.panel(bot, config, sender, 'CV или параметры изменились во время расчёта. Открой карточку заново.',
+                        {'inline_keyboard': [[dict(text='Пересчитать', callback_data='browse:open:' + cid + ':' + str(index))]]}, message_id, key='collection-' + cid)
+    text = digest.card(job, row['decision'], row['decided_at'], include_metrics=True, cv_facts=(getattr(bot, 'CV_FACTS', None) or {}) if getattr(bot, 'MULTIUSER', False) else getattr(bot, 'CV_FACTS', None), cv_meta=getattr(bot, 'CV_META', None), timezone=getattr(bot, 'SEARCH_PROFILE', {}).get('timezone', 'Europe/Warsaw'))
     if prefix:
         text += '\n\n' + action_receipt(prefix)
     text += '\n\n📑 Вакансия ' + str(index + 1) + ' из ' + str(len(entries))

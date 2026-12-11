@@ -345,7 +345,7 @@ class ProductTests(unittest.TestCase):
         for uid in (101, 202):
             self.app.store.ensure(uid)
             self.app.store.update(uid, roles=['Python'], paused=False, delivery_all_day=True)
-        jobs = [dict(company='Example', role='Python Developer', location='Remote Poland', format='remote', url='https://example.test/1')]
+        jobs = [dict(company='Example', role='Python Developer', location='Remote Poland', format='remote', url='https://example.test/1', published_at=profiles.now())]
         def result(*args):
             return jobs, dict(sources_ok=1, sources_total=1, candidates=5, detail_checked=1, matches=1,
                               detail_remaining=0, errors=[], checked_at=profiles.now())

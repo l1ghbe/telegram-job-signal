@@ -23,6 +23,8 @@ import search_settings
 import ui
 import event_log
 import log_view
+import cv_pipeline
+import publication
 from zoneinfo import ZoneInfo
 
 KEYBOARD = {'keyboard': [[{'text': '🔎 Найти вакансии'}], [{'text': 'Вакансии'}, {'text': 'Непросмотренные'}],
@@ -47,6 +49,7 @@ class App:
         self.cache_root = self.root / 'public-cache'
         self.cache_root.mkdir(exist_ok=True, mode=0o700)
         self.scan_wakeup = threading.Event()
+        self.cv_wakeup = threading.Event()
         self.request_lock = threading.Lock()
         self.ack_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix='callback-ack')
         marker = self.root / '.owner-migrated'
@@ -84,7 +87,7 @@ class App:
                 text = 'Повторный поиск доступен через минуту после предыдущего запуска.'
             else:
                 legacy.save(path, dict(state='pending', requested_at=time.time()))
-                text = '🔎 Поиск поставлен в очередь. Проверю источники по твоим параметрам и пришлю результат сюда. Это не включает автоматическую рассылку, если она на паузе.'
+                text = '🔎 Поиск поставлен в очередь: вакансии за последние 7 дней и открытые позиции без даты с явной пометкой, если они разрешены в параметрах. Проверю текущее CV перед карточками. Это не включает автоматическую рассылку, если она на паузе.'
         result = self.sender(self.token, 'sendMessage', chat_id=uid, text=text, reply_markup=self.keyboard(uid))
         self.scan_wakeup.set()
         return result
@@ -102,18 +105,35 @@ class App:
             with self.request_lock:
                 legacy.save(path, dict(request, state='done'))
             return True
+        record = self.store.get(uid)
+        if record['cv'] and self.store.cv_analysis(uid, record['cv'])['state'] != 'ready':
+            self.cv_wakeup.set()
+            return True
         try:
             stats = self.scan_user(uid, manual=True)
             if stats is None:
                 text = 'Параметры изменились во время проверки или профиль ещё не настроен. Нажми «🔎 Найти вакансии», чтобы повторить поиск.'
             else:
                 text = ('🔎 Поиск выполнен частично.' if stats.get('errors') else '🔎 Поиск завершён.') + ' Подходящих вакансий: ' + str(stats['matches']) + '. Ранее не сохранённых: ' + str(stats['new']) + '. Отправлено сейчас: ' + str(stats.get('delivered', 0)) + '.'
+                text += '\nПроверено объявлений в этом проходе: ' + str(stats.get('candidates', 0)) + '; источников без ошибок: ' + str(stats.get('sources_ok', 0)) + '/' + str(stats.get('sources_total', 0)) + '.'
+                text += '\nУже сохранено по текущим параметрам: ' + str(stats.get('saved_matches', 0)) + '; непросмотренных: ' + str(stats.get('unseen_saved', 0)) + '.'
+                if stats.get('awaiting_metrics'):
+                    text += '\nЕщё ожидают полного описания или расчёта по текущему CV: ' + str(stats['awaiting_metrics']) + '.'
+                if stats.get('listing_sweep_pending') or stats.get('detail_remaining') or stats.get('query_variants_deferred'):
+                    text += '\nОбход ещё не полный. Повторный ручной поиск продолжит оставшиеся страницы, запросы и описания с сохранённой позиции.'
+                reasons = {}
+                for group in ('prefilter_rejections', 'detail_rejections'):
+                    for reason, count in stats.get(group, {}).items():
+                        reasons[reason] = reasons.get(reason, 0) + count
+                names = dict(role='название', level='уровень', country='страна', city='город', work_mode='формат', technology='технологии', language='язык', salary_or_contract='зарплата/договор', excluded='исключения', publication_age='старше окна поиска', publication_unknown='нет точной даты публикации')
+                if reasons:
+                    text += '\nОсновные причины отсева: ' + ', '.join(names.get(reason, reason) + ' — ' + str(count) for reason, count in sorted(reasons.items(), key=lambda item: -item[1])[:4]) + '.'
                 if stats.get('errors'):
                     text += '\nЧасть источников пока не ответила; результаты неполные. Автоматическая проверка повторится, если рассылка включена.'
                 if stats['matches']:
                     text += '\nСохранённые результаты — в «Вакансии» и «Непросмотренные».'
-                elif not stats.get('errors'):
-                    text += '\nВ проверенных источниках нет совпадений с текущими параметрами. Можно расширить условия поиска.'
+                elif not stats.get('errors') and not stats.get('saved_matches'):
+                    text += '\nВ просмотренной части источников совпадений пока нет. Это не означает, что весь рынок проверен.'
         except Exception as error:
             self.log('scan', uid, result='error', error=error, critical=True)
             text = 'Не удалось завершить поиск. Попробуй ещё раз немного позже; сохранённые вакансии остались доступны.'
@@ -204,20 +224,31 @@ class App:
                                   USER_ID=uid,
                                   ADMIN=record['role'] == 'admin', CV_META=record['cv'],
                                   SEARCH_PROFILE=record['preferences'], MULTIUSER=True,
-                                  CONTROL=root / '.control.json', OUTBOX=root / 'work/telegram-outbox')
+                                  CONTROL=root / '.control.json', OUTBOX=root / 'work/telegram-outbox',
+                                  CV_REQUIRED=bool(record['cv']), CV_STATE='missing', REQUIRE_CV_SCORE=False,
+                                  IS_CURRENT=lambda: self.store.get(uid)['revision'] == record['revision'])
         marker = self.root / '.owner-migrated'
         if marker.exists() and marker.read_text().strip() == str(uid):
             context.OUTBOX = legacy.OUTBOX
-            context.REQUIRE_CV_SCORE = True
-            context.OWNER_DOCUMENTS = record['cv'] is None
+            context.REQUIRE_CV_SCORE = False
+            context.OWNER_DOCUMENTS = record['cv'] is None and record['cv_generation'] == 0
             facts_path = root / 'cv-facts.json'
             if context.OWNER_DOCUMENTS and facts_path.exists():
                 try:
-                    context.CV_FACTS = json.loads(facts_path.read_text())
+                    facts = json.loads(facts_path.read_text())
+                    context.CV_FACTS = facts
                     if not context.CV_META and context.CV_FACTS.get('source_pdf'):
                         context.CV_META = dict(name=Path(context.CV_FACTS['source_pdf']).name, uploaded_at=context.CV_FACTS.get('uploaded_at'))
                 except (OSError, ValueError):
                     pass
+            context.REQUIRE_CV_SCORE = bool(getattr(context, 'CV_FACTS', None))
+        if record['cv']:
+            analysis = self.store.cv_analysis(uid, record['cv'])
+            context.CV_STATE = analysis['state']
+            context.CV_ERROR = cv_pipeline.ERRORS.get(analysis.get('error'), '')
+            if analysis['state'] == 'ready' and analysis.get('facts', {}).get('telegram_cv_ref_hash') == profiles.cv_ref(record['cv']):
+                context.CV_FACTS = analysis['facts']
+                context.REQUIRE_CV_SCORE = True
         return context, dict(token=self.token, chat_id=uid)
 
     def safe_ack(self, query_id):
@@ -326,12 +357,13 @@ class App:
             if action.startswith('settings:'):
                 result = search_settings.callback(ctx, config, self.sender, self.store, uid, action, mid)
                 self.scan_wakeup.set()
+                self.cv_wakeup.set()
                 return result
             if action.startswith(('browse:docs:', 'browse:cv:', 'browse:cover:', 'browse:why:')):
                 # Only the migrated owner may use their own historical facts until uploading a new CV.
                 if getattr(ctx, 'OWNER_DOCUMENTS', False):
                     return browsing.callback(ctx, config, self.sender, action, mid)
-                return ui.panel(ctx, config, self.sender, 'Персональная генерация документов появится после подключения анализа твоего CV. Загрузить или скачать исходное CV можно в параметрах поиска.', search_settings.BACK, mid, key='feed')
+                return ui.panel(ctx, config, self.sender, 'Соответствие текущего CV рассчитывается в карточках. Генерация адаптированных файлов из новой загрузки пока не подключена. Загрузить или скачать исходное CV можно в параметрах поиска.', search_settings.BACK, mid, key='feed')
             if action.startswith('browse:'):
                 return browsing.callback(ctx, config, self.sender, action, mid)
             if action.startswith('feed:mark:'):
@@ -365,8 +397,10 @@ class App:
         if command in ('/start', '/settings') or text in ('Параметры поиска', '⚙️ Параметры поиска'):
             self.store.set_pending(uid, None)
             if command == '/start':
+                first_name = ' '.join((owner.get('first_name') or '').split())[:80]
+                greeting = 'Привет, ' + first_name + '!' if first_name else 'Привет!'
                 self.sender(self.token, 'sendMessage', chat_id=uid,
-                            text='Привет! Укажи названия вакансий и параметры поиска, затем нажми «🔎 Найти вакансии». Для автоматической доставки включи рассылку в параметрах. Твой профиль и история отделены от других пользователей.\nДля диагностики сохраняются технические события: кнопки, результаты и ошибки. Текст переписки, CV и значения параметров в журнал не записываются.', reply_markup=self.keyboard(uid))
+                            text=greeting + '\n\nУкажи названия вакансий и параметры поиска, затем нажми «🔎 Найти вакансии». Для автоматической доставки включи рассылку в параметрах. Твой профиль и история отделены от других пользователей.\nДля диагностики сохраняются технические события: кнопки, результаты и ошибки. Текст переписки, CV и значения параметров в журнал не записываются.', reply_markup=self.keyboard(uid))
             return search_settings.show(ctx, config, self.sender, self.store, uid)
         if command in ('/stop', '/repair', '/enable') or text in ('Выключить бота', 'Проверить бота', 'Включить бота'):
             return self.admin(uid, 'stop' if command == '/stop' or text == 'Выключить бота' else 'enable' if command == '/enable' or text == 'Включить бота' else 'check')
@@ -378,6 +412,7 @@ class App:
             self.store.set_pending(uid, None)
         elif search_settings.message(ctx, config, self.sender, self.store, uid, msg):
             self.scan_wakeup.set()
+            self.cv_wakeup.set()
             return
         if command == '/status' or text == 'Статус':
             return self.status(uid)
@@ -402,19 +437,26 @@ class App:
                 db.execute('DELETE FROM profile_checks')
                 db.execute("INSERT OR REPLACE INTO meta VALUES('scan-revision',?)", (str(r['revision']),))
             latest = db.execute("SELECT value FROM meta WHERE key='scan-at'").fetchone()
-            if not manual and previous and int(previous['value']) == r['revision'] and latest and time.time() - float(latest['value']) < 300:
+            engine = db.execute("SELECT value FROM meta WHERE key='scan-engine-version'").fetchone()
+            if not manual and engine and engine['value'] == discovery.MATCHER_VERSION and previous and int(previous['value']) == r['revision'] and latest and time.time() - float(latest['value']) < 300:
                 return
             # Bound failing scans too; a chat message must not trigger a retry storm.
             db.execute("INSERT OR REPLACE INTO meta VALUES('scan-at',?)", (str(time.time()),))
-        jobs, stats = discovery.collect(ctx.ROOT, self.cache_root, self.sources, p)
+            db.execute("INSERT OR REPLACE INTO meta VALUES('scan-engine-version',?)", (discovery.MATCHER_VERSION,))
+        search_profile = dict(p, _search_mode='manual' if manual else 'auto')
+        jobs, stats = discovery.collect(ctx.ROOT, self.cache_root, self.sources, search_profile)
         self.log('scan',uid,result='error' if stats.get('errors') and not stats.get('sources_ok') else 'warning' if stats.get('errors') else 'ok',critical=bool(stats.get('errors') and not stats.get('sources_ok')))
         current = self.store.get(uid)
         if current['revision'] != r['revision'] or (current['preferences']['paused'] and not manual):
             return
-        jobs = [job for job in jobs if search_match.matches(job, p)]
+        jobs = [job for job in jobs if search_match.matches(job, p) and not publication.search_rejection(job, search_profile)]
         stats['matches'] = len(jobs)
         new = digest.ingest(ctx.ROOT, dict(id='profile-' + stats['checked_at'], checked_at=stats['checked_at'], jobs=jobs, morning=False, error='', multiuser=True))
         stats.update(new=new, revision=r['revision'])
+        with digest.connect(ctx.ROOT) as db:
+            stored = db.execute("SELECT data,viewed_at FROM vacancies WHERE decision='new'").fetchall()
+        eligible = [row for row in stored if search_match.matches(json.loads(row['data']), p) and json.loads(row['data']).get('description_status') != 'closed' and not publication.search_rejection(json.loads(row['data']), search_profile)]
+        stats.update(saved_matches=len(eligible), unseen_saved=sum(row['viewed_at'] is None for row in eligible))
         with digest.connect(ctx.ROOT) as db:
             db.execute("INSERT OR REPLACE INTO meta VALUES('profile-scan',?)", (json.dumps(stats),))
             db.execute("DELETE FROM meta WHERE key='profile-scan-error'")
@@ -423,6 +465,23 @@ class App:
             if not stats['errors']:
                 db.execute("INSERT OR REPLACE INTO meta VALUES('profile-last-complete',?)", (stats['checked_at'],))
         stats['delivered'] = self.deliver(uid, r['revision'], manual=manual) or 0
+        if r['cv']:
+            import cv_scoring
+            with digest.connect(ctx.ROOT) as db:
+                pending = db.execute("SELECT data FROM vacancies WHERE sent_at IS NULL AND decision='new'").fetchall()
+            current_ctx, _ = self.context(uid)
+            facts = getattr(current_ctx, 'CV_FACTS', None)
+            count = 0
+            for row in pending:
+                job = json.loads(row['data'])
+                if search_match.matches(job, p) and not publication.search_rejection(job, search_profile) and job.get('description_status') != 'closed':
+                    try:
+                        count += cv_scoring.score(job, facts) is None
+                    except (ValueError, KeyError, TypeError):
+                        count += 1
+            stats['awaiting_metrics'] = count
+        with digest.connect(ctx.ROOT) as db:
+            db.execute("INSERT OR REPLACE INTO meta VALUES('profile-scan',?)", (json.dumps(stats),))
         return stats
 
     def deliver(self, uid, revision=None, manual=False):
@@ -435,19 +494,32 @@ class App:
         if not manual and not profiles.delivery_open(p):
             return
         ctx, config = self.context(uid)
+        if record['cv'] and not getattr(ctx, 'CV_FACTS', None):
+            self.cv_wakeup.set()
+            return
         with digest.connect(ctx.ROOT) as db:
             entries = db.execute("SELECT * FROM vacancies WHERE sent_at IS NULL AND decision='new' ORDER BY first_seen DESC,id").fetchall()
-        entries = [r for r in entries if search_match.matches(json.loads(r['data']), record['preferences'])]
+        entries = [r for r in entries if search_match.matches(json.loads(r['data']), record['preferences']) and json.loads(r['data']).get('description_status') != 'closed' and not publication.rejection(json.loads(r['data']), manual=manual, include_unknown=p['manual_unknown_date'])]
         if entries:
             if getattr(ctx, 'REQUIRE_CV_SCORE', False):
                 import cv_scoring
-                entries = cv_scoring.prepare(ctx.ROOT, getattr(ctx, 'CV_FACTS', None), entries, delivery=True)
+                try:
+                    scored = cv_scoring.prepare(ctx.ROOT, getattr(ctx, 'CV_FACTS', None), entries, delivery=True)
+                    scored_by_id = {row['id']: row for row in scored}
+                    entries = scored if record['cv'] else [scored_by_id.get(row['id'], row) for row in entries]
+                except Exception as error:
+                    self.log('metrics.enrichment', uid, result='warning', error=error)
+                    if record['cv']:
+                        return
             if not entries:
                 return
             latest = self.store.get(uid)
             if not self.service_enabled or (latest['preferences']['paused'] and not manual) or latest['revision'] != record['revision']:
                 return
             if not manual and not profiles.delivery_open(latest['preferences']):
+                return
+            entries = [row for row in entries if not publication.rejection(json.loads(row['data']), manual=manual, include_unknown=latest['preferences']['manual_unknown_date'])]
+            if not entries:
                 return
             browsing.publish(ctx, config, self.sender, entries)
             return len(entries)
@@ -492,8 +564,8 @@ class App:
         report = dict(checked_at=profiles.now(), ready=False)
         try:
             facts = getattr(ctx, 'CV_FACTS', None)
-            if not getattr(ctx, 'OWNER_DOCUMENTS', False) or not facts:
-                report['reason'] = 'personal_cv_facts_unavailable'
+            if not facts:
+                report['reason'] = 'current_cv_not_ready'
             else:
                 import cv_scoring
                 scored = cv_scoring.prepare(ctx.ROOT, facts)
@@ -584,21 +656,35 @@ def main(argv=None, service_root=None):
                 app.scan_wakeup.wait(30)
                 app.scan_wakeup.clear()
         threading.Thread(target=maintenance, name='profile-discovery', daemon=True).start()
-        def metrics_maintenance():
-            marker = app.root / '.owner-migrated'
-            if not marker.exists():
-                return
-            import metrics_backfill
+        def cv_maintenance():
             while True:
                 try:
-                    ctx, _ = app.context(int(marker.read_text()))
-                    if app.service_enabled and getattr(ctx, 'OWNER_DOCUMENTS', False):
-                        metrics_backfill.backfill(ctx.ROOT, limit=5, workers=2)
-                        app.record_cv_health()
-                except Exception as error:
-                    print('CV metrics enrichment failed:', type(error).__name__, flush=True)
-                    app.log('metrics.enrichment',result='error',error=error,critical=True)
-                time.sleep(60)
+                    cv_pipeline.cleanup(app.store)
+                except OSError:
+                    pass
+                for record in app.store.users():
+                    try:
+                        cv_pipeline.process(app, record['user_id'])
+                    except Exception as error:
+                        app.log('cv.analysis', record['user_id'], result='warning', error=error)
+                app.cv_wakeup.wait(5)
+                app.cv_wakeup.clear()
+        threading.Thread(target=cv_maintenance, name='private-cv-analysis', daemon=True).start()
+        def metrics_maintenance():
+            import metrics_backfill
+            import cv_scoring
+            while True:
+                for record in app.store.users():
+                    try:
+                        ctx, _ = app.context(record['user_id'])
+                        if app.service_enabled and getattr(ctx, 'CV_FACTS', None):
+                            metrics_backfill.backfill(ctx.ROOT, limit=5, workers=2)
+                            cv_scoring.prepare(ctx.ROOT, ctx.CV_FACTS)
+                            app.scan_wakeup.set()
+                    except Exception as error:
+                        app.log('metrics.enrichment', record['user_id'], result='warning', error=error)
+                app.record_cv_health()
+                time.sleep(30)
         threading.Thread(target=metrics_maintenance, name='cv-description-cache', daemon=True).start()
         state_path = root / '.polling.json'
         state = json.loads(state_path.read_text()) if state_path.exists() else {}
