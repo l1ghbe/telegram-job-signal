@@ -18,6 +18,9 @@ root = Path.home() / 'Library' / 'Application Support' / 'FrontendJobsBot'
 if not (source / '.config.json').exists() and not (root / '.config.json').exists():
     raise SystemExit('Run bot.py setup first')
 label = 'local.frontend-jobs.telegram'
+if args.multi_user:
+    root.mkdir(parents=True, exist_ok=True)
+    subprocess.run([sys.executable, '-m', 'pip', 'install', '--upgrade', '--target', str(root / '.cv-vendor'), '-r', str(source.parent.parent / 'requirements-runtime.txt')], check=True)
 subprocess.run(['launchctl', 'bootout', 'gui/' + str(os.getuid()) + '/' + label],
                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 root.mkdir(parents=True, exist_ok=True)
@@ -32,7 +35,7 @@ shutil.copyfile(source / 'diagnostics.py', root / 'diagnostics.py')
 shutil.copyfile(source / 'browser_settings.py', root / 'browser_settings.py')
 shutil.copyfile(source / 'browser_preflight.py', root / 'browser_preflight.py')
 shutil.copyfile(source / 'cancellation.py', root / 'cancellation.py')
-for name in ['digest.py', 'collector.py', 'portals.py', 'browsing.py', 'rescue.py', 'job-sources.json', 'application_docs.py', 'matching.py', 'motivation.py', 'profiles.py', 'search_settings.py', 'search_match.py', 'discovery.py', 'product.py', 'job_description.py', 'metrics_backfill.py', 'cv_scoring.py', 'presentation.py', 'event_log.py', 'log_view.py']:
+for name in ['digest.py', 'collector.py', 'portals.py', 'browsing.py', 'rescue.py', 'job-sources.json', 'application_docs.py', 'matching.py', 'motivation.py', 'profiles.py', 'search_settings.py', 'search_match.py', 'discovery.py', 'product.py', 'job_description.py', 'metrics_backfill.py', 'cv_scoring.py', 'presentation.py', 'event_log.py', 'log_view.py', 'cv_extract.py', 'cv_pipeline.py', 'publication.py']:
     shutil.copyfile(source / name, root / name)
 if args.multi_user:
     (root / '.multiuser.json').write_text(json.dumps({'enabled': True, 'migrate_owner': args.migrate_owner}))

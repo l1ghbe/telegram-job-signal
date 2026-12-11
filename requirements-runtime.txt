@@ -1,2 +1,4 @@
 # Used when the operating system does not ship the IANA timezone database.
 tzdata>=2025.2
+pypdf>=6.21.4,<7; python_version < "3.10"
+pypdf>=7.3.1,<8; python_version >= "3.10"

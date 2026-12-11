@@ -42,7 +42,7 @@ class CardMetricsTests(unittest.TestCase):
         self.assertIn('Оценка предварительная', text)
 
     def test_no_dictionary_terms_is_distinct_from_no_jd(self):
-        text = application_docs.card_metrics(dict(description='Manage budgets and logistics. ' * 20), FACTS)
+        text = application_docs.card_metrics(dict(description='Stratigraphy and petrology. ' * 20), FACTS)
         self.assertIn('нет терминов', text)
 
     def test_closed_and_unavailable_have_distinct_labels(self):

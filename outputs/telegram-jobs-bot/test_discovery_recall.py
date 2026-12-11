@@ -23,7 +23,7 @@ def preferences(**changes):
 def candidate(index=1):
     return dict(company='Example', role='Python Developer', url='https://example.test/jobs/' + str(index),
                 location='Remote Poland', remote=True, format='remote', country_codes=['PL'],
-                level='mid', skills=['Python'], salaries=[], published_at='', rank_date='', expires=None)
+                level='mid', skills=['Python'], salaries=[], published_at=profiles.now(), rank_date='', expires=None)
 
 
 def parsed(job):
@@ -171,7 +171,7 @@ class RecallTests(unittest.TestCase):
             self.assertNotIn('via_incubator', snapshot)
             self.assertNotIn('инкубатор', matched[0]['note'])
 
-    def test_replaced_owner_cv_cannot_block_job_delivery(self):
+    def test_replaced_owner_cv_is_parsed_before_job_delivery(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             sender = Mock(return_value=dict(message_id=7))
@@ -183,7 +183,14 @@ class RecallTests(unittest.TestCase):
                 app.store.set_cv(101, dict(file_id='private-test', name='CV.pdf', size=100))
                 ctx, _ = app.context(101)
                 self.assertFalse(ctx.REQUIRE_CV_SCORE)
-                digest.ingest(ctx.ROOT, dict(id='sample', checked_at=profiles.now(), multiuser=True, jobs=[parsed(candidate())]))
+                job = parsed(candidate())
+                job['description'] *= 10
+                digest.ingest(ctx.ROOT, dict(id='sample', checked_at=profiles.now(), multiuser=True, jobs=[job]))
+                self.assertIsNone(app.deliver(101))
+                cv = app.store.get(101)['cv']
+                key = profiles.cv_ref(cv)
+                facts = dict(raw_text='Python and English experience. ' * 10, source_version='new', telegram_cv_ref_hash=key)
+                app.store.save_cv_analysis(101, key, dict(state='ready', facts=facts))
                 self.assertEqual(app.deliver(101), 1)
             finally:
                 app.ack_pool.shutdown(wait=True)

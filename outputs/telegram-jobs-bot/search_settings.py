@@ -74,6 +74,8 @@ def summary(record):
             + '👤 ' + str(record.get('display_name') or 'Ваш профиль') + ' · ID ' + str(record['user_id']) + '\n'
             + ('⏸ Рассылка на паузе' if p['paused'] else '▶️ Рассылка включена')
             + '\nДоставка: ' + ('круглосуточно' if p['delivery_all_day'] else p['delivery_start'] + '–' + p['delivery_end']) + ' · ' + p['timezone']
+            + '\nСвежесть: авто — до 3 часов; ручной поиск — до 7 дней'
+            + '\nБез даты при ручном поиске: ' + ('показывать с пометкой' if p['manual_unknown_date'] else 'скрывать')
             + '\nВакансии: ' + joined('roles')
             + '\nДоговор: ' + joined('contracts', profiles.CONTRACTS)
             + '\nФормат: ' + joined('modes', profiles.MODES)
@@ -127,9 +129,16 @@ def callback(bot, config, sender, store, uid, action, message_id=None):
                 'period': 3, 'unknown': 2, 'flag': 3, 'tech_mode': 2, 'delivery': 2,
                 'pause': 2, 'cv': 2, 'download': 2, 'remove_cv': 2,
                 'countries': 2, 'region': 3, 'other_countries': 2,
-                'excluded': 3, 'excluded_remove': 3, 'delivery_all_day': 2}
+                'excluded': 3, 'excluded_remove': 3, 'delivery_all_day': 2, 'cv_retry': 2}
     if sub not in expected or len(parts) != expected[sub]:
         raise ValueError('Invalid settings action')
+    if sub == 'cv_retry':
+        current = store.get(uid)['cv']
+        if current:
+            state = store.cv_analysis(uid, current)
+            if state['state'] != 'ready':
+                store.save_cv_analysis(uid, profiles.cv_ref(current), dict(state='pending'))
+        return send(bot, config, sender, 'Повторю разбор текущего CV. Карточки используют только его актуальную версию.', message_id=message_id)
     if (sub == 'edit' and parts[2] == 'excluded') or sub in ('excluded', 'excluded_remove'):
         store.set_pending(uid, None)
         operation = parts[2] if sub == 'excluded' else 'home'
@@ -197,11 +206,11 @@ def callback(bot, config, sender, store, uid, action, message_id=None):
     if sub in ('unknown', 'flag'):
         if sub == 'flag':
             field = parts[2]
-            if field not in ('include_unknown_salary', 'include_unknown_contract', 'remote_europe', 'via_incubator'):
+            if field not in ('include_unknown_salary', 'include_unknown_contract', 'remote_europe', 'via_incubator', 'manual_unknown_date'):
                 raise ValueError('Unknown setting')
             store.update(uid, **{field: not store.get(uid)['preferences'][field]})
         p = store.get(uid)['preferences']
-        names = [('include_unknown_salary', 'Без сопоставимой зарплаты'), ('include_unknown_contract', 'Договор не указан'), ('remote_europe', 'Общие EU / Europe remote'), ('via_incubator', 'B2B через инкубатор')]
+        names = [('include_unknown_salary', 'Без сопоставимой зарплаты'), ('include_unknown_contract', 'Договор не указан'), ('remote_europe', 'Общие EU / Europe remote'), ('via_incubator', 'B2B через инкубатор'), ('manual_unknown_date', 'Дата неизвестна: ручной поиск')]
         keys = [[dict(text=('✓ ' if p[k] else '○ ') + title, callback_data='settings:flag:' + k)] for k, title in names] + BACK['inline_keyboard']
         return send(bot, config, sender, 'Неизвестные условия\n\nВключённые варианты показываются с предупреждением. Remote только в Германии не подходит для Польши. Общая удалёнка по Европе не подтверждает право работы или B2B через инкубатор.', {'inline_keyboard': keys}, message_id)
     if sub in ('delivery', 'delivery_all_day'):
@@ -234,7 +243,11 @@ def callback(bot, config, sender, store, uid, action, message_id=None):
         cv_date = presentation.date((display_cv or {}).get('uploaded_at'), r['preferences']['timezone'])
         cv_stamp = ('\nЗагружено: ' + cv_date) if cv_date else ''
         origin = '\nCV добавлено вне Telegram. Дата загрузки не зафиксирована; для скачивания в боте нужно загрузить сюда исходный файл.' if display_cv and not r['cv'] else ''
-        return send(bot, config, sender, '📄 МОЁ CV\n\n' + (display_cv['name'] if display_cv else 'Файл ещё не загружен.') + cv_stamp + origin + '\nОтправь документ PDF или DOCX до 200 КБ. Новый файл заменит предыдущий в профиле.\nБот хранит личную ссылку file_id на документ в Telegram; файл доступен только в твоём профиле. Текст новых CV пока не анализируется автоматически.', {'inline_keyboard': keys}, message_id)
+        state = store.cv_analysis(uid, r['cv'])
+        labels = dict(ready='Разбор готов; используется для метрик карточек.', processing='CV разбирается.', pending='CV ожидает разбора.', error='Разбор не выполнен; можно повторить или загрузить другой файл.', missing='')
+        if r['cv'] and state['state'] != 'ready':
+            keys.insert(0, [dict(text='Повторить разбор', callback_data='settings:cv_retry')])
+        return send(bot, config, sender, '📄 МОЁ CV\n\n' + (display_cv['name'] if display_cv else 'Файл ещё не загружен.') + cv_stamp + origin + '\n' + labels.get(state['state'], '') + '\nОтправь документ PDF или DOCX до 200 КБ. Новый файл заменит предыдущую версию и отменит прежние оценки.\nБот хранит ссылку на документ Telegram и извлечённый текст в приватном профиле для расчёта соответствия вакансиям. Другие пользователи не имеют к нему доступа.', {'inline_keyboard': keys}, message_id)
     elif sub == 'download':
         cv = store.get(uid)['cv']
         if not cv:
@@ -273,7 +286,7 @@ def message(bot, config, sender, store, uid, msg):
             return True
         store.set_cv(uid, dict(file_id=doc['file_id'], unique_id=doc.get('file_unique_id'), name=name,
                               size=size, uploaded_at=(dt.datetime.fromtimestamp(msg['date'], dt.timezone.utc).isoformat() if isinstance(msg.get('date'), int) else dt.datetime.now(dt.timezone.utc).isoformat())))
-        send(bot, config, sender, '✅ CV сохранено. Получить файл обратно можно в «Параметры поиска → Моё CV».')
+        send(bot, config, sender, '✅ Новое CV стало текущим. Разбираю текст и пересчитываю соответствие вакансиям. Прежние оценки больше не используются.\nПолучить файл обратно можно в «Параметры поиска → Моё CV».')
         return True
     field = record['pending']
     if field and field != 'cv' and text and not text.startswith('/'):

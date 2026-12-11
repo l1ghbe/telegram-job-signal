@@ -5,7 +5,7 @@ import json
 import digest
 from matching import assess, source_text
 
-METHOD = 'keyword-coverage-v1'
+METHOD = 'keyword-coverage-v2'
 
 
 def fingerprints(job, facts):

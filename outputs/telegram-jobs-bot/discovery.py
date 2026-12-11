@@ -11,13 +11,14 @@ import collector
 import digest
 import portals
 import search_match
+import publication
 
 PAGES = [('jj', 'https://justjoin.it/job-offers/all-locations'), ('nfj', 'https://nofluffjobs.com/pl'),
          ('rocket', 'https://rocketjobs.pl/oferty-pracy/wszystkie-lokalizacje')]
 TTL = 300
 LOCK = threading.RLock()
 CACHE = {}
-MATCHER_VERSION = 'recall-v2'
+MATCHER_VERSION = 'recall-v3-publication'
 QUERY_BUDGET = 6
 
 
@@ -45,7 +46,7 @@ def portal_queries(p, offset=0):
     if not terms:
         return PAGES
     chosen = (terms[offset:] + terms[:offset])[:QUERY_BUDGET]
-    return [(kind, ('https://nofluffjobs.com/pl/jobs?' + urlencode({'criteria': 'keyword=' + term})) if kind == 'nfj' else base + '?' + urlencode({'keyword': term}))
+    return [(kind, ('https://nofluffjobs.com/pl/jobs?' + urlencode({'criteria': 'keyword=' + term, 'sort': 'newest'})) if kind == 'nfj' else base + '?' + urlencode({'keyword': term, 'orderBy': 'DESC', 'sortBy': 'published'}))
             for term in chosen for kind, base in PAGES]
 
 
@@ -126,6 +127,12 @@ def normalize(source, raw, cache_root, p, rejections=None):
     job = dict(company=source['company'], role=raw.get('title') or raw.get('name', ''), location=loc,
                country_codes=codes, remote=remote, format=location_type or ('Remote' if remote else 'Не указан'),
                contract='Не указан', salary='Вилка не опубликована', stack='', level='', description='')
+    job['published_at'] = raw.get('releasedDate') if kind == 'smartrecruiters' else raw.get('publishedAt') if kind == 'ashby' else None
+    age_reason = publication.search_rejection(job, p)
+    if age_reason:
+        if rejections is not None:
+            rejections[age_reason] += 1
+        return None
     reason = search_match.rejection_reason(job, p, preliminary=True)
     if reason:
         if rejections is not None:
@@ -234,6 +241,10 @@ def collect(root, cache_root, sources, p):
                         continue
                     unique.add(job['url'])
                     stats['candidates'] += 1
+                    age_reason = publication.search_rejection(job, p)
+                    if age_reason:
+                        rejects[age_reason] += 1
+                        continue
                     job['stack'] = ' '.join(job['skills'])
                     reason = search_match.rejection_reason(job, p, preliminary=True)
                     if reason:

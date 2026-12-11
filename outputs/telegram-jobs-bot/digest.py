@@ -180,7 +180,9 @@ LABELS = {'new': '📝 Ожидает твоего решения', 'applied': '
 def card(job, decision='new', decided_at=None, include_metrics=True, cv_facts=None, cv_meta=None, timezone='Europe/Warsaw'):
     import presentation
     try:
-        if include_metrics:
+        if include_metrics and cv_facts == {}:
+            metrics = '\n\n📊 ATS-ориентир CV: ' + ('текущий CV ещё не разобран; процент недоступен.' if cv_meta else 'загрузи CV в параметрах поиска, чтобы оценить соответствие.')
+        elif include_metrics:
             import application_docs
             metrics = application_docs.card_metrics(job, cv_facts) if cv_facts is not None else application_docs.card_metrics(job)
         else:

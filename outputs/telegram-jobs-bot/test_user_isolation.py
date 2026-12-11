@@ -63,6 +63,8 @@ class UserIsolationTests(unittest.TestCase):
             self.app.store.update(uid, roles=roles, paused=False, delivery_all_day=True)
         jobs = [dict(company='Engineering', role='React Developer', location='Poland', url='https://example.test/react'),
                 dict(company='Learning', role='Learning and Development Specialist', location='Poland', url='https://example.test/ld')]
+        for job in jobs:
+            job['published_at'] = profiles.now()
         def result(*args):
             return jobs, dict(sources_ok=1, sources_total=1, candidates=2, detail_checked=2, matches=2,
                               detail_remaining=0, errors=[], checked_at=profiles.now())

@@ -16,11 +16,11 @@ ACTOR = contextvars.ContextVar('event_actor', default=(None, 'system'))
 OUTCOME = contextvars.ContextVar('event_outcome', default='ok')
 ACTIONS = {'system', 'start', 'help', 'vacancies.open', 'vacancies.unseen', 'vacancy.open',
            'vacancy.decision', 'documents.request', 'settings.open', 'settings.change', 'settings.input',
-           'cv.upload', 'cv.download', 'subscription.pause', 'admin.status', 'admin.control',
+           'cv.upload', 'cv.download', 'cv.analysis', 'subscription.pause', 'admin.status', 'admin.control',
            'logs.open', 'logs.export', 'logs.filter', 'unsupported_command', 'unsupported_message',
            'unsupported_callback', 'rate_limited', 'access_denied', 'search.request', 'scan', 'polling', 'metrics.enrichment', 'telegram'}
 METHODS = {'sendMessage', 'editMessageText', 'sendDocument', 'getUpdates', 'answerCallbackQuery',
-           'setMyCommands', 'getMyCommands', 'getMe'}
+           'setMyCommands', 'getMyCommands', 'getMe', 'getFile'}
 RESULTS = {'ok', 'error', 'rejected', 'warning'}
 
 

@@ -51,3 +51,6 @@ users-state/
 .owner-cv-source.json
 cv-facts.json
 **/technical-events*.jsonl
+**/.cv-vendor/
+**/.cv-analysis.json
+**/.cv-parse-*/
