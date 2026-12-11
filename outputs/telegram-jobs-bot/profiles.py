@@ -15,6 +15,7 @@ CONTRACTS = {'uop': 'UoP — трудовой', 'b2b': 'B2B', 'uz': 'UZ — umow
 MODES = {'remote': 'Удалённо', 'hybrid': 'Гибрид', 'onsite': 'Офис'}
 LEVELS = {'intern': 'Стажёр', 'junior': 'Junior', 'mid': 'Middle', 'senior': 'Senior', 'lead': 'Lead / Manager'}
 MAX_CV_BYTES = 200 * 1024
+EU_COUNTRIES = set('AT BE BG HR CY CZ DK EE FI FR DE GR HU IE IT LV LT LU MT NL PL PT RO SK SI ES SE'.split())
 COUNTRIES = {'PL': 'Польша', 'DE': 'Германия', 'NL': 'Нидерланды', 'CZ': 'Чехия',
              'ES': 'Испания', 'PT': 'Португалия', 'FR': 'Франция', 'GB': 'Великобритания',
              'US': 'США', 'CA': 'Канада', 'UA': 'Украина', 'LT': 'Литва'}
@@ -22,7 +23,8 @@ ISO_COUNTRIES = set('AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE
 DEFAULT = dict(roles=[], technologies=[], contracts=[], modes=[], countries=[], cities=[],
                levels=[], languages=[], excluded=[], salary_min=None, salary_max=None,
                currency='PLN', period='month', technology_match='all', include_unknown_salary=True,
-               include_unknown_contract=True, remote_europe=False, via_incubator=False, delivery_all_day=False, timezone='Europe/Warsaw', paused=True)
+               include_unknown_contract=True, remote_europe=False, via_incubator=False, delivery_all_day=False,
+               delivery_start='08:00', delivery_end='23:00', timezone='Europe/Warsaw', paused=True)
 
 
 def now():
@@ -171,8 +173,13 @@ def items(text, limit=20):
 
 
 def validate(p):
+    for key in ('delivery_start', 'delivery_end'):
+        if not isinstance(p[key], str) or not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', p[key]):
+            raise ValueError('Время доставки: ЧЧ:ММ, от 00:00 до 23:59.')
+    if p['delivery_start'] == p['delivery_end']:
+        raise ValueError('Начало и конец должны отличаться. Для доставки весь день выбери «Круглосуточно».')
     for field in ('roles', 'technologies', 'cities', 'countries', 'languages', 'excluded'):
-        if not isinstance(p[field], list) or len(p[field]) > 20 or any(not isinstance(x, str) or not x.strip() or len(x) > 80 for x in p[field]):
+        if not isinstance(p[field], list) or len(p[field]) > (250 if field == 'countries' else 20) or any(not isinstance(x, str) or not x.strip() or len(x) > 80 for x in p[field]):
             raise ValueError('Некорректный список параметров.')
     for field, options in [('contracts', CONTRACTS), ('modes', MODES), ('levels', LEVELS)]:
         if not isinstance(p[field], list) or set(p[field]) - set(options):
@@ -201,15 +208,34 @@ def ready(p):
     return bool(p['roles'])
 
 
+def delivery_open(p, now=None):
+    if p['delivery_all_day']:
+        return True
+    now = now or dt.datetime.now(dt.timezone.utc)
+    clock = now.astimezone(ZoneInfo(p['timezone'])).strftime('%H:%M')
+    start, end = p.get('delivery_start', '08:00'), p.get('delivery_end', '23:00')
+    return start <= clock < end if start < end else clock >= start or clock < end
+
+
 def parse_text(field, text):
     text = text.strip()
+    if field == 'delivery_window':
+        match = re.fullmatch(r'\s*((?:[01]?\d|2[0-3]):[0-5]\d)\s*[-–—]\s*((?:[01]?\d|2[0-3]):[0-5]\d)\s*', text)
+        if not match:
+            raise ValueError('Введи интервал, например 09:00–18:30. Время от 00:00 до 23:59.')
+        start, end = (value.zfill(5) for value in match.groups())
+        if start == end:
+            raise ValueError('Начало и конец должны отличаться. Для всего дня выбери «Круглосуточно».')
+        return dict(delivery_start=start, delivery_end=end, delivery_all_day=False)
     if field in ('roles', 'technologies', 'cities', 'countries', 'languages', 'excluded'):
         result = [] if text in ('-', '—') else items(text)
         if field == 'countries':
             aliases = {'poland': 'PL', 'polska': 'PL', 'польша': 'PL', 'germany': 'DE', 'германия': 'DE',
                        'netherlands': 'NL', 'нидерланды': 'NL', 'czechia': 'CZ', 'чехия': 'CZ',
                        'spain': 'ES', 'испания': 'ES', 'portugal': 'PT', 'португалия': 'PT',
-                       'france': 'FR', 'франция': 'FR', 'uk': 'GB', 'usa': 'US', 'сша': 'US'}
+                       'france': 'FR', 'франция': 'FR', 'uk': 'GB', 'британия': 'GB', 'великобритания': 'GB',
+                       'usa': 'US', 'сша': 'US', 'canada': 'CA', 'канада': 'CA',
+                       'switzerland': 'CH', 'швейцария': 'CH'}
             result = list(dict.fromkeys(aliases.get(fold(v), v.upper()) for v in result))
         return {field: result}
     if field == 'timezone':

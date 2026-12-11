@@ -1,11 +1,14 @@
 """Telegram settings conversation. Every operation uses the authenticated private user."""
 import datetime as dt
+import hashlib
 from pathlib import PurePath
 import profiles
 import ui
+import event_log
 
 MAX_CV_BYTES = profiles.MAX_CV_BYTES
 FIELDS = {
+    'delivery_window': ('Часы доставки', 'Введи интервал, например 09:00–18:30. Можно через полночь: 22:00–07:00. Используется часовой пояс профиля. Ручной поиск доступен в любое время.'),
     'timezone': ('Часовой пояс', 'Введи IANA-пояс: Europe/Warsaw, Europe/Berlin, Asia/Tbilisi, UTC. Он задаёт часы доставки.'),
     'roles': ('Названия вакансий', 'Введи одно или несколько названий через запятую. Достаточно совпадения одного названия в заголовке. Например: Product Manager, L&D, Learning and Development, Training Specialist. Можно смешать IT и другие направления.'),
     'technologies': ('Обязательные технологии', 'Введи технологии через запятую. Режим «все / любая» переключается отдельно в параметрах. «-» — без ограничения.'),
@@ -18,6 +21,39 @@ FIELDS = {
 }
 PERIODS = {'month': 'месяц', 'year': 'год', 'hour': 'час'}
 BACK = {'inline_keyboard': [[{'text': '← Параметры поиска', 'callback_data': 'settings:home'}]]}
+COUNTRY_GROUPS = {'pl': ('Польша', {'PL'}),
+                  'eu': ('Евросоюз', profiles.EU_COUNTRIES - {'PL'}),
+                  'gb': ('Британия', {'GB'})}
+OTHER_COUNTRIES = profiles.ISO_COUNTRIES - profiles.EU_COUNTRIES - {'GB'}
+
+
+def exclusion_key(word):
+    return hashlib.sha256(word.encode('utf-8')).hexdigest()[:16]
+
+
+def exclusions(bot, config, sender, store, uid, message_id=None):
+    words = store.get(uid)['preferences']['excluded']
+    keys = [[dict(text='✕ ' + word, callback_data='settings:excluded_remove:' + exclusion_key(word))] for word in words]
+    keys.append([dict(text='＋ Добавить слова', callback_data='settings:excluded:add')])
+    if words:
+        keys.append([dict(text='🗑 Очистить список', callback_data='settings:excluded:clear')])
+    return send(bot, config, sender, 'Исключённые слова / компании\n\n' +
+                ('Нажми на слово, чтобы убрать его из исключений.' if words else 'Список пуст — исключений нет.'),
+                {'inline_keyboard': keys + BACK['inline_keyboard']}, message_id)
+
+
+def country_summary(countries):
+    remaining = set(countries)
+    labels = []
+    for label, codes in COUNTRY_GROUPS.values():
+        if codes <= remaining:
+            labels.append(label)
+            remaining -= codes
+    if OTHER_COUNTRIES <= remaining:
+        labels.append('Остальной мир')
+        remaining -= OTHER_COUNTRIES
+    labels += [profiles.COUNTRIES.get(code, code) for code in sorted(remaining)]
+    return ', '.join(labels) or 'Любые'
 
 
 def check_owner(bot, config, uid):
@@ -37,11 +73,11 @@ def summary(record):
     return ('⚙️ ПАРАМЕТРЫ ПОИСКА\n\n'
             + '👤 ' + str(record.get('display_name') or 'Ваш профиль') + ' · ID ' + str(record['user_id']) + '\n'
             + ('⏸ Рассылка на паузе' if p['paused'] else '▶️ Рассылка включена')
-            + '\nДоставка: ' + ('круглосуточно' if p['delivery_all_day'] else '08:00–23:00') + ' · ' + p['timezone']
+            + '\nДоставка: ' + ('круглосуточно' if p['delivery_all_day'] else p['delivery_start'] + '–' + p['delivery_end']) + ' · ' + p['timezone']
             + '\nВакансии: ' + joined('roles')
             + '\nДоговор: ' + joined('contracts', profiles.CONTRACTS)
             + '\nФормат: ' + joined('modes', profiles.MODES)
-            + '\nСтраны: ' + joined('countries', profiles.COUNTRIES)
+            + '\nСтраны: ' + country_summary(p['countries'])
             + '\nГорода (офис/гибрид): ' + joined('cities')
             + '\nУровень: ' + joined('levels', profiles.LEVELS)
             + '\nЗарплата: ' + amount(p['salary_min']) + ' – ' + amount(p['salary_max']) + ' ' + p['currency'] + ' / ' + PERIODS[p['period']]
@@ -52,6 +88,7 @@ def summary(record):
             + '\nЯзык (любой): ' + joined('languages')
             + '\nИсключить: ' + joined('excluded')
             + '\nCV: ' + (record['cv']['name'] if record['cv'] else 'не загружено')
+            + '\n\nЧтобы получить первые результаты, нажми «🔎 Найти вакансии» в меню под строкой ввода. Автоматическую рассылку можно включить отдельно.'
             + '\n\nНазвания можно задавать любые; охват зависит от подключённых источников (ATS работодателей, IT-порталы и RocketJobs). Изменения применяются к следующей проверке, сохранённая история остаётся.'
             + '\nСуммы сравниваются внутри типа договора: UoP — gross, B2B — netto + VAT. Курсы валют и количество рабочих часов не предполагаются.')
 
@@ -65,7 +102,7 @@ def show(bot, config, sender, store, uid, message_id=None):
     buttons = [
         [('Названия вакансий', 'edit:roles')],
         [('Тип договора', 'choose:contracts'), ('Формат работы', 'choose:modes')],
-        [('Страны', 'edit:countries'), ('Города', 'edit:cities')],
+        [('Страны', 'countries'), ('Города', 'edit:cities')],
         [('Зарплата от', 'edit:salary_min'), ('Зарплата до', 'edit:salary_max')],
         [('Валюта / период', 'money')],
         [('Уровень опыта', 'choose:levels'), ('Технологии', 'edit:technologies')],
@@ -88,9 +125,49 @@ def callback(bot, config, sender, store, uid, action, message_id=None):
     sub = parts[1] if len(parts) > 1 else 'home'
     expected = {'home': 2, 'edit': 3, 'choose': 3, 'toggle': 4, 'money': 2, 'currency': 3,
                 'period': 3, 'unknown': 2, 'flag': 3, 'tech_mode': 2, 'delivery': 2,
-                'pause': 2, 'cv': 2, 'download': 2, 'remove_cv': 2}
+                'pause': 2, 'cv': 2, 'download': 2, 'remove_cv': 2,
+                'countries': 2, 'region': 3, 'other_countries': 2,
+                'excluded': 3, 'excluded_remove': 3, 'delivery_all_day': 2}
     if sub not in expected or len(parts) != expected[sub]:
         raise ValueError('Invalid settings action')
+    if (sub == 'edit' and parts[2] == 'excluded') or sub in ('excluded', 'excluded_remove'):
+        store.set_pending(uid, None)
+        operation = parts[2] if sub == 'excluded' else 'home'
+        if sub == 'excluded_remove':
+            words = store.get(uid)['preferences']['excluded']
+            kept = [word for word in words if exclusion_key(word) != parts[2]]
+            if kept != words:
+                store.update(uid, excluded=kept)
+        if operation == 'add':
+            store.set_pending(uid, 'excluded_add')
+            return send(bot, config, sender, 'Введи слова или компании через запятую. Они добавятся к текущему списку. /cancel — отменить.', message_id=message_id)
+        if operation == 'clear':
+            return send(bot, config, sender, 'Очистить весь список исключённых слов?', {'inline_keyboard': [
+                [dict(text='Да, очистить', callback_data='settings:excluded:clear_yes'),
+                 dict(text='Отмена', callback_data='settings:excluded:home')]]}, message_id)
+        if operation == 'clear_yes':
+            store.update(uid, excluded=[])
+        elif operation not in ('home', 'clear_yes'):
+            raise ValueError('Unknown exclusions action')
+        return exclusions(bot, config, sender, store, uid, message_id)
+    if sub == 'edit' and parts[2] == 'countries':
+        sub = 'countries'  # Older settings cards open the new selector too.
+    if sub == 'other_countries':
+        store.set_pending(uid, 'countries_other')
+        return send(bot, config, sender, 'Остальной мир\n\nУкажи страны через запятую, например США, Канада, CH. «Все» — все страны вне ЕС и Британии; «-» — убрать их. Польша, ЕС и Британия сохранятся. /cancel — отменить.', message_id=message_id)
+    if sub in ('countries', 'region'):
+        store.set_pending(uid, None)
+        chosen = set(store.get(uid)['preferences']['countries'])
+        if sub == 'region':
+            if parts[2] not in COUNTRY_GROUPS:
+                raise ValueError('Unknown country group')
+            codes = COUNTRY_GROUPS[parts[2]][1]
+            chosen = chosen - codes if codes <= chosen else chosen | codes
+            store.update(uid, countries=sorted(chosen))
+        keys = [[dict(text=('✓ ' if codes <= chosen else '◐ ' if codes & chosen else '○ ') + label,
+                      callback_data='settings:region:' + key)] for key, (label, codes) in COUNTRY_GROUPS.items()]
+        keys.append([dict(text=('✓ ' if chosen & OTHER_COUNTRIES else '○ ') + 'Остальной мир (указать)', callback_data='settings:other_countries')])
+        return send(bot, config, sender, 'Страны\n\nМожно выбрать несколько вариантов. Польша выбирается отдельно; «Евросоюз» — остальные страны ЕС. Пустой выбор — любые страны.\nУдалёнка только внутри другой страны не подтверждает возможность работать из Польши.\n\nСейчас: ' + country_summary(chosen), {'inline_keyboard': keys + BACK['inline_keyboard']}, message_id)
     if sub == 'edit':
         field = parts[2]
         if field not in FIELDS:
@@ -127,10 +204,14 @@ def callback(bot, config, sender, store, uid, action, message_id=None):
         names = [('include_unknown_salary', 'Без сопоставимой зарплаты'), ('include_unknown_contract', 'Договор не указан'), ('remote_europe', 'Общие EU / Europe remote'), ('via_incubator', 'B2B через инкубатор')]
         keys = [[dict(text=('✓ ' if p[k] else '○ ') + title, callback_data='settings:flag:' + k)] for k, title in names] + BACK['inline_keyboard']
         return send(bot, config, sender, 'Неизвестные условия\n\nВключённые варианты показываются с предупреждением. Remote только в Германии не подходит для Польши. Общая удалёнка по Европе не подтверждает право работы или B2B через инкубатор.', {'inline_keyboard': keys}, message_id)
-    if sub == 'delivery':
+    if sub in ('delivery', 'delivery_all_day'):
         p = store.get(uid)['preferences']
-        store.update(uid, delivery_all_day=not p['delivery_all_day'])
-        return show(bot, config, sender, store, uid, message_id)
+        if sub == 'delivery_all_day':
+            store.update(uid, delivery_all_day=not p['delivery_all_day'])
+            p = store.get(uid)['preferences']
+        keys = [[dict(text='Изменить интервал', callback_data='settings:edit:delivery_window')],
+                [dict(text=('✓ ' if p['delivery_all_day'] else '○ ') + 'Круглосуточно', callback_data='settings:delivery_all_day')]]
+        return send(bot, config, sender, 'Часы доставки\n\nСейчас: ' + ('круглосуточно' if p['delivery_all_day'] else p['delivery_start'] + '–' + p['delivery_end']) + ' · ' + p['timezone'] + '\nРасписание управляет автоматической рассылкой. «Найти вакансии» работает в любое время. Можно задать интервал через полночь.', {'inline_keyboard': keys + BACK['inline_keyboard']}, message_id)
     if sub == 'tech_mode':
         p = store.get(uid)['preferences']
         store.update(uid, technology_match='any' if p['technology_match'] == 'all' else 'all')
@@ -182,10 +263,12 @@ def message(bot, config, sender, store, uid, msg):
         suffix = PurePath(name).suffix.lower()
         mime = doc.get('mime_type', '')
         if suffix not in ('.pdf', '.docx') or mime not in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/octet-stream'):
+            event_log.OUTCOME.set('rejected')
             send(bot, config, sender, 'Пришли CV документом PDF или DOCX. Текущий файл сохранён без изменений.')
             return True
         size = doc.get('file_size')
         if isinstance(size, bool) or not isinstance(size, int) or not 0 < size <= MAX_CV_BYTES or not doc.get('file_id'):
+            event_log.OUTCOME.set('rejected')
             send(bot, config, sender, 'Допустим PDF/DOCX до 200 КБ с известным размером. Текущий файл сохранён без изменений.')
             return True
         store.set_cv(uid, dict(file_id=doc['file_id'], unique_id=doc.get('file_unique_id'), name=name,
@@ -195,12 +278,25 @@ def message(bot, config, sender, store, uid, msg):
     field = record['pending']
     if field and field != 'cv' and text and not text.startswith('/'):
         try:
-            changes = profiles.parse_text(field, text)
+            if field == 'excluded_add':
+                added = profiles.parse_text('excluded', text)['excluded']
+                changes = {'excluded': list(dict.fromkeys(record['preferences']['excluded'] + added))}
+            elif field == 'countries_other':
+                extra = OTHER_COUNTRIES if text.casefold() in ('все', 'all') else set(profiles.parse_text('countries', text)['countries'])
+                if extra - OTHER_COUNTRIES:
+                    raise ValueError('Польшу, Евросоюз и Британию выбирай кнопками. Здесь укажи другие страны.')
+                changes = {'countries': sorted((set(record['preferences']['countries']) - OTHER_COUNTRIES) | extra)}
+            else:
+                changes = profiles.parse_text(field, text)
             store.update(uid, **changes)
         except ValueError as error:
+            event_log.OUTCOME.set('rejected')
             send(bot, config, sender, str(error) + '\nПопробуй ещё раз или /cancel.')
             return True
         store.set_pending(uid, None)
+        if field == 'excluded_add':
+            exclusions(bot, config, sender, store, uid)
+            return True
         show(bot, config, sender, store, uid)
         return True
     return False

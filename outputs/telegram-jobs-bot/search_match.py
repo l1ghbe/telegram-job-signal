@@ -9,6 +9,14 @@ COUNTRY_WORDS = {
     'FR': ['france', 'франция'], 'GB': ['united kingdom', 'uk', 'великобритания'],
     'US': ['united states', 'usa', 'сша'], 'CA': ['canada', 'канада'],
     'UA': ['ukraine', 'украина'], 'LT': ['lithuania', 'литва'],
+    'AT': ['austria', 'osterreich'], 'BE': ['belgium', 'belgie', 'belgique'],
+    'BG': ['bulgaria'], 'HR': ['croatia', 'hrvatska'], 'CY': ['cyprus'],
+    'DK': ['denmark', 'danmark'], 'EE': ['estonia', 'eesti'], 'FI': ['finland', 'suomi'],
+    'GR': ['greece'], 'HU': ['hungary', 'magyarorszag'], 'IE': ['ireland'],
+    'IT': ['italy', 'italia'], 'LV': ['latvia', 'latvija'], 'LU': ['luxembourg'],
+    'MT': ['malta'], 'RO': ['romania'], 'SK': ['slovakia', 'slovensko'],
+    'SI': ['slovenia', 'slovenija'], 'SE': ['sweden', 'sverige'],
+    'CH': ['switzerland', 'schweiz', 'suisse'],
 }
 CITY_ALIASES = {'warsaw': 'warszawa', 'варшава': 'warszawa', 'cracow': 'krakow', 'краков': 'krakow',
                 'берлин': 'berlin', 'прага': 'prague', 'praha': 'prague', 'lodz': 'lodz'}

@@ -23,6 +23,17 @@ def check_recipient(bot, config):
 
 def panel(bot, config, sender, text, markup=None, message_id=None, key='dashboard', reuse=True):
     check_recipient(bot, config)
+    if getattr(bot, 'MULTIUSER', False):
+        markup = copy.deepcopy(markup if markup is not None else HOME)
+        # Global navigation lives in the persistent keyboard. Keep contextual
+        # back buttons, pagination and confirmation actions on the current panel.
+        menu_labels = {'🔎 Найти вакансии', 'Найти вакансии', 'Вакансии', 'Все вакансии', 'К списку', 'Непросмотренные',
+                       '👀 Непросмотренные', '⚙️ Параметры поиска', 'Параметры поиска',
+                       'Статус', '🟢 Статус', 'Статус бота', 'Проверить бота',
+                       'Выключить бота', 'Включить бота', 'Логи', '📋 Логи', 'Помощь'}
+        markup['inline_keyboard'] = [
+            kept for row in markup.get('inline_keyboard', [])
+            if (kept := [button for button in row if button.get('text') not in menu_labels])]
     if getattr(bot, 'MULTIUSER', False) and not getattr(bot, 'ADMIN', False):
         markup = copy.deepcopy(markup or {'inline_keyboard': [[{'text': '⚙️ Параметры поиска', 'callback_data': 'settings:home'}], [{'text': 'Вакансии', 'callback_data': 'feed:list:0'}]]})
         for field in ('inline_keyboard', 'keyboard'):

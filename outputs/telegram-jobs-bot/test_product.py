@@ -1,4 +1,5 @@
 import copy
+import datetime as dt
 import json
 from pathlib import Path
 import tempfile
@@ -19,6 +20,22 @@ def prefs(**changes):
 
 
 class ProfileMatchingTests(unittest.TestCase):
+    def test_delivery_window_minutes_timezone_and_midnight(self):
+        p = prefs(timezone='Europe/Warsaw', **profiles.parse_text('delivery_window', '9:15 - 18:30'))
+        at = lambda hour, minute: dt.datetime(2026, 12, 10, hour, minute, tzinfo=dt.timezone.utc)
+        self.assertFalse(profiles.delivery_open(p, at(8, 14)))
+        self.assertTrue(profiles.delivery_open(p, at(8, 15)))
+        self.assertFalse(profiles.delivery_open(p, at(17, 30)))
+        p.update(profiles.parse_text('delivery_window', '22:00–07:00'))
+        self.assertTrue(profiles.delivery_open(p, at(21, 0)))
+        self.assertTrue(profiles.delivery_open(p, at(1, 0)))
+        self.assertFalse(profiles.delivery_open(p, at(6, 0)))
+        p['delivery_all_day'] = True
+        self.assertTrue(profiles.delivery_open(p, at(12, 0)))
+        for value in ('24:00–07:00', '09:00–09:00', '9–18', '12:60–13:00'):
+            with self.assertRaises(ValueError):
+                profiles.parse_text('delivery_window', value)
+
     def job(self, **changes):
         return dict(dict(company='Example', role='Senior Python Developer', location='Remote Poland',
                          format='remote', description='Python English APIs', salary='Unknown', contract='Unknown'), **changes)
@@ -115,6 +132,118 @@ class ProductTests(unittest.TestCase):
     def callback(self, uid, action):
         return dict(update_id=1, callback_query=dict(id='q', **{'from': {'id': uid}}, data=action,
                     message=dict(message_id=10, chat=dict(id=uid, type='private'))))
+
+    def test_manual_search_guides_unconfigured_user_and_has_menu_button(self):
+        self.app.handle(self.message(101, '/search'))
+        self.assertFalse(self.app.search_pending(101))
+        self.assertIn('Сначала укажи', self.sender.call_args.kwargs['text'])
+        self.assertIn('🔎 Найти вакансии', [b['text'] for row in self.app.keyboard(101)['keyboard'] for b in row])
+
+    def test_manual_search_while_paused_outside_hours_and_dedup(self):
+        for uid in (101, 202):
+            self.app.store.ensure(uid)
+            self.app.store.update(uid, roles=['Python'], paused=True)
+        self.app.handle(self.message(101, '🔎 Найти вакансии'))
+        self.app.handle(self.message(101, '🔎 Найти вакансии'))
+        jobs = [dict(company='Example', role='Python Developer', location='Remote Poland', format='remote', url='https://example.test/manual')]
+        stats = dict(sources_ok=1, sources_total=1, errors=[], checked_at=profiles.now())
+        with patch.object(discovery, 'collect', return_value=(jobs, stats)) as collect, patch.object(profiles, 'delivery_open', return_value=False):
+            self.app.scan_once()
+            self.app.scan_once()
+            self.assertEqual(collect.call_count, 1)
+            # A later deliberate search can recheck sources but never redeliver the same jobs.
+            path = self.app.store.account_root(101) / '.manual-search.json'
+            path.write_text(json.dumps(dict(state='done', requested_at=0)))
+            self.app.request_search(101)
+            self.app.scan_once()
+        messages = [c.kwargs for c in self.sender.call_args_list if 'text' in c.kwargs]
+        summaries = [m for m in messages if 'Поиск завершён.' in m['text']]
+        self.assertEqual(len(summaries), 2)
+        self.assertIn('Отправлено сейчас: 1', summaries[0]['text'])
+        self.assertIn('Отправлено сейчас: 0', summaries[1]['text'])
+        self.assertTrue(all(m['chat_id'] == 101 for m in messages))
+        self.assertTrue(self.app.store.get(101)['preferences']['paused'])
+        with digest.connect(self.app.store.account_root(202)) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM vacancies').fetchone()[0], 0)
+
+    def test_manual_search_failure_and_partial_results_are_explicit(self):
+        self.app.store.ensure(101)
+        self.app.store.update(101, roles=['Python'])
+        self.app.request_search(101)
+        with patch.object(discovery, 'collect', side_effect=TimeoutError):
+            self.app.run_requested_search(101)
+        self.assertIn('Не удалось завершить поиск', self.sender.call_args.kwargs['text'])
+        path = self.app.store.account_root(101) / '.manual-search.json'
+        path.write_text(json.dumps(dict(state='pending', requested_at=0)))
+        with patch.object(discovery, 'collect', return_value=([], dict(sources_ok=0, errors=['source'], checked_at=profiles.now()))):
+            self.app.run_requested_search(101)
+        self.assertIn('Поиск выполнен частично', self.sender.call_args.kwargs['text'])
+        self.assertNotIn('нет совпадений', self.sender.call_args.kwargs['text'])
+
+    def test_search_result_notification_retries_without_scanning_again(self):
+        self.app.store.ensure(101)
+        self.app.store.update(101, roles=['Python'])
+        self.app.request_search(101)
+        with patch.object(self.app, 'scan_user', return_value=dict(matches=0, new=0, errors=[])) as scan:
+            self.sender.side_effect = TimeoutError
+            with self.assertRaises(TimeoutError):
+                self.app.run_requested_search(101)
+            self.sender.side_effect = None
+            self.app.run_requested_search(101)
+            self.assertEqual(scan.call_count, 1)
+        self.assertFalse(self.app.search_pending(101))
+
+    def test_custom_delivery_window_saved_per_user(self):
+        self.app.store.ensure(202)
+        self.app.handle(self.callback(101, 'settings:edit:delivery_window'))
+        self.app.handle(self.message(101, '22:15–06:30'))
+        saved = self.app.store.get(101)['preferences']
+        self.assertEqual((saved['delivery_start'], saved['delivery_end']), ('22:15', '06:30'))
+        self.assertFalse(saved['delivery_all_day'])
+        self.assertEqual(self.app.store.get(202)['preferences']['delivery_start'], '08:00')
+
+    def test_country_groups_custom_input_and_user_isolation(self):
+        self.app.store.ensure(101)
+        self.app.store.ensure(202)
+        for region in ('pl', 'eu', 'gb'):
+            self.app.handle(self.callback(101, 'settings:region:' + region))
+        self.assertEqual(set(self.app.store.get(101)['preferences']['countries']), profiles.EU_COUNTRIES | {'GB'})
+        self.app.handle(self.callback(101, 'settings:other_countries'))
+        self.app.handle(self.message(101, 'США, Канада'))
+        chosen = set(self.app.store.get(101)['preferences']['countries'])
+        self.assertEqual(chosen, profiles.EU_COUNTRIES | {'GB', 'US', 'CA'})
+        self.assertEqual(self.app.store.get(202)['preferences']['countries'], [])
+        self.app.handle(self.callback(101, 'settings:region:eu'))
+        self.assertEqual(set(self.app.store.get(101)['preferences']['countries']), {'PL', 'GB', 'US', 'CA'})
+
+    def test_country_rest_of_world_and_summary(self):
+        self.app.store.ensure(101)
+        self.app.store.update(101, countries=['PL'])
+        self.app.handle(self.callback(101, 'settings:other_countries'))
+        self.app.handle(self.message(101, 'Все'))
+        chosen = set(self.app.store.get(101)['preferences']['countries'])
+        self.assertEqual(chosen, search_settings.OTHER_COUNTRIES | {'PL'})
+        self.assertEqual(search_settings.country_summary(chosen), 'Польша, Остальной мир')
+        self.app.handle(self.callback(101, 'settings:other_countries'))
+        self.app.handle(self.message(101, '-'))
+        self.assertEqual(self.app.store.get(101)['preferences']['countries'], ['PL'])
+
+    def test_exclusion_removal_is_stable_and_clear_requires_confirmation(self):
+        for uid in (101, 202):
+            self.app.store.ensure(uid)
+            self.app.store.update(uid, excluded=['Java', 'PHP'])
+        remove = 'settings:excluded_remove:' + search_settings.exclusion_key('Java')
+        self.app.handle(self.callback(101, remove))
+        self.app.handle(self.callback(101, remove))  # A repeated old click cannot delete PHP.
+        self.assertEqual(self.app.store.get(101)['preferences']['excluded'], ['PHP'])
+        self.app.handle(self.callback(101, 'settings:excluded:add'))
+        self.app.handle(self.message(101, 'Java, PHP'))
+        self.assertEqual(self.app.store.get(101)['preferences']['excluded'], ['PHP', 'Java'])
+        self.app.handle(self.callback(101, 'settings:excluded:clear'))
+        self.assertEqual(self.app.store.get(101)['preferences']['excluded'], ['PHP', 'Java'])
+        self.app.handle(self.callback(101, 'settings:excluded:clear_yes'))
+        self.assertEqual(self.app.store.get(101)['preferences']['excluded'], [])
+        self.assertEqual(self.app.store.get(202)['preferences']['excluded'], ['Java', 'PHP'])
 
     def test_onboarding_two_users_separate_and_persistent(self):
         self.app.handle(self.message(101, '/start'))

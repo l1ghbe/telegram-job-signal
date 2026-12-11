@@ -4,6 +4,7 @@ services:
     restart: unless-stopped
     environment:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?Set TELEGRAM_BOT_TOKEN in .env}
+      TELEGRAM_ADMIN_ID: ${TELEGRAM_ADMIN_ID:-}
     volumes:
       - user-data:/data
 volumes:

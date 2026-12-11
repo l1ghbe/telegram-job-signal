@@ -56,6 +56,10 @@ def rows(root, cid):
         return [row for jid in json.loads(collection['jobs']) if (row := db.execute('SELECT * FROM vacancies WHERE id=?', (jid,)).fetchone()) is not None]
 
 
+def action_receipt(text):
+    return '━━━━━━━━━━━━━━━━━━━━\n🧾 Предыдущее действие\n' + text + '\n━━━━━━━━━━━━━━━━━━━━'
+
+
 def show(bot, config, sender, cid, index, message_id, prefix=''):
     entries = rows(bot.ROOT, cid)
     if not entries:
@@ -63,7 +67,9 @@ def show(bot, config, sender, cid, index, message_id, prefix=''):
     index = min(max(index, 0), len(entries) - 1)
     row = entries[index]
     job = json.loads(row['data'])
-    text = digest.card(job, row['decision'], row['decided_at'], include_metrics=not getattr(bot, 'MULTIUSER', False) or getattr(bot, 'OWNER_DOCUMENTS', False), cv_facts=getattr(bot, 'CV_FACTS', None), cv_meta=getattr(bot, 'CV_META', None), timezone=getattr(bot, 'SEARCH_PROFILE', {}).get('timezone', 'Europe/Warsaw')) + ('\n\n' + prefix if prefix else '')
+    text = digest.card(job, row['decision'], row['decided_at'], include_metrics=not getattr(bot, 'MULTIUSER', False) or getattr(bot, 'OWNER_DOCUMENTS', False), cv_facts=getattr(bot, 'CV_FACTS', None), cv_meta=getattr(bot, 'CV_META', None), timezone=getattr(bot, 'SEARCH_PROFILE', {}).get('timezone', 'Europe/Warsaw'))
+    if prefix:
+        text += '\n\n' + action_receipt(prefix)
     text += '\n\n📑 Вакансия ' + str(index + 1) + ' из ' + str(len(entries))
     base = cid + ':' + str(index)
     keys = [[{'text': '↗ Открыть вакансию', 'url': job['url']}],
@@ -124,7 +130,7 @@ def callback(bot, config, sender, action, message_id):
     if next_index is not None:
         show(bot, config, sender, cid, next_index, message_id, prefix)
     else:
-        ui.panel(bot, config, sender, prefix + '\n\n🎉 Подборка разобрана. Все отметки сохранены.',
+        ui.panel(bot, config, sender, action_receipt(prefix) + '\n\n🎉 Подборка разобрана. Все отметки сохранены.',
                  {'inline_keyboard': [[{'text': 'Просмотреть подборку', 'callback_data': 'browse:open:' + cid + ':0'}],
                                       [{'text': '👀 Непросмотренные', 'callback_data': 'feed:unseen'}],
                                       [{'text': 'Все вакансии', 'callback_data': 'feed:list:0'}]]}, message_id, key='collection-' + cid)
@@ -137,6 +143,6 @@ def unseen(bot, config, sender, message_id=None):
         import search_match
         entries = [r for r in entries if search_match.matches(json.loads(r['data']), bot.SEARCH_PROFILE)]
     if not entries:
-        return ui.panel(bot, config, sender, 'Все сохранённые вакансии уже просмотрены. Новые появятся здесь после автоматической проверки.', digest.HOME, message_id, key='feed', reuse=message_id is not None)
+        return ui.panel(bot, config, sender, 'Непросмотренных вакансий пока нет. Нажми «🔎 Найти вакансии» в меню под строкой ввода, чтобы запустить поиск. Если профиль ещё не настроен, сначала укажи названия вакансий в параметрах поиска.', digest.HOME, message_id, key='feed', reuse=message_id is not None)
     cid = create(bot.ROOT, entries)
     return show(bot, config, sender, cid, 0, message_id)
