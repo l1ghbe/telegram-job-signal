@@ -397,8 +397,10 @@ class App:
         if command in ('/start', '/settings') or text in ('Параметры поиска', '⚙️ Параметры поиска'):
             self.store.set_pending(uid, None)
             if command == '/start':
+                first_name = ' '.join((owner.get('first_name') or '').split())[:80]
+                greeting = 'Привет, ' + first_name + '!' if first_name else 'Привет!'
                 self.sender(self.token, 'sendMessage', chat_id=uid,
-                            text='Привет! Укажи названия вакансий и параметры поиска, затем нажми «🔎 Найти вакансии». Для автоматической доставки включи рассылку в параметрах. Твой профиль и история отделены от других пользователей.\nДля диагностики сохраняются технические события: кнопки, результаты и ошибки. Текст переписки, CV и значения параметров в журнал не записываются.', reply_markup=self.keyboard(uid))
+                            text=greeting + '\n\nУкажи названия вакансий и параметры поиска, затем нажми «🔎 Найти вакансии». Для автоматической доставки включи рассылку в параметрах. Твой профиль и история отделены от других пользователей.\nДля диагностики сохраняются технические события: кнопки, результаты и ошибки. Текст переписки, CV и значения параметров в журнал не записываются.', reply_markup=self.keyboard(uid))
             return search_settings.show(ctx, config, self.sender, self.store, uid)
         if command in ('/stop', '/repair', '/enable') or text in ('Выключить бота', 'Проверить бота', 'Включить бота'):
             return self.admin(uid, 'stop' if command == '/stop' or text == 'Выключить бота' else 'enable' if command == '/enable' or text == 'Включить бота' else 'check')

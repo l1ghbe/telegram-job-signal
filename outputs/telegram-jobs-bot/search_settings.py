@@ -71,25 +71,24 @@ def summary(record):
     joined = lambda field, names={}: (', '.join(names.get(v, v) for v in p[field])[:220] or 'Любые')
     amount = lambda x: f'{x:g}' if x is not None else '—'
     return ('⚙️ ПАРАМЕТРЫ ПОИСКА\n\n'
-            + '👤 ' + str(record.get('display_name') or 'Ваш профиль') + ' · ID ' + str(record['user_id']) + '\n'
             + ('⏸ Рассылка на паузе' if p['paused'] else '▶️ Рассылка включена')
-            + '\nДоставка: ' + ('круглосуточно' if p['delivery_all_day'] else p['delivery_start'] + '–' + p['delivery_end']) + ' · ' + p['timezone']
-            + '\nСвежесть: авто — до 3 часов; ручной поиск — до 7 дней'
-            + '\nБез даты при ручном поиске: ' + ('показывать с пометкой' if p['manual_unknown_date'] else 'скрывать')
-            + '\nВакансии: ' + joined('roles')
-            + '\nДоговор: ' + joined('contracts', profiles.CONTRACTS)
-            + '\nФормат: ' + joined('modes', profiles.MODES)
-            + '\nСтраны: ' + country_summary(p['countries'])
-            + '\nГорода (офис/гибрид): ' + joined('cities')
-            + '\nУровень: ' + joined('levels', profiles.LEVELS)
-            + '\nЗарплата: ' + amount(p['salary_min']) + ' – ' + amount(p['salary_max']) + ' ' + p['currency'] + ' / ' + PERIODS[p['period']]
-            + '\nБез указанной/сопоставимой вилки: ' + ('показывать' if p['include_unknown_salary'] else 'скрывать')
-            + '\nНеизвестный договор: ' + ('показывать' if p['include_unknown_contract'] else 'скрывать')
-            + '\nОбщие Europe/EU remote: ' + ('показывать с оговоркой' if p['remote_europe'] else 'скрывать при выбранной стране')
-            + '\nТехнологии (' + ('все' if p['technology_match'] == 'all' else 'любая') + '): ' + joined('technologies')
-            + '\nЯзык (любой): ' + joined('languages')
-            + '\nИсключить: ' + joined('excluded')
-            + '\nCV: ' + (record['cv']['name'] if record['cv'] else 'не загружено')
+            + '\n🕒 Доставка: ' + ('круглосуточно' if p['delivery_all_day'] else p['delivery_start'] + '–' + p['delivery_end']) + ' · ' + p['timezone']
+            + '\n🆕 Свежесть: авто — до 3 часов; ручной поиск — до 7 дней'
+            + '\n📅 Без даты при ручном поиске: ' + ('показывать с пометкой' if p['manual_unknown_date'] else 'скрывать')
+            + '\n\n🔎 Вакансии: ' + joined('roles')
+            + '\n📝 Договор: ' + joined('contracts', profiles.CONTRACTS)
+            + '\n🏡 Формат: ' + joined('modes', profiles.MODES)
+            + '\n🌍 Страны: ' + country_summary(p['countries'])
+            + '\n📍 Города (офис/гибрид): ' + joined('cities')
+            + '\n🎯 Уровень: ' + joined('levels', profiles.LEVELS)
+            + '\n💰 Зарплата: ' + amount(p['salary_min']) + ' – ' + amount(p['salary_max']) + ' ' + p['currency'] + ' / ' + PERIODS[p['period']]
+            + '\n\n❔ Без указанной/сопоставимой вилки: ' + ('показывать' if p['include_unknown_salary'] else 'скрывать')
+            + '\n❔ Неизвестный договор: ' + ('показывать' if p['include_unknown_contract'] else 'скрывать')
+            + '\n🇪🇺 Общие Europe/EU remote: ' + ('показывать с оговоркой' if p['remote_europe'] else 'скрывать при выбранной стране')
+            + '\n\n🛠 Технологии (' + ('все' if p['technology_match'] == 'all' else 'любая') + '): ' + joined('technologies')
+            + '\n🗣 Язык (любой): ' + joined('languages')
+            + '\n🚫 Исключить: ' + joined('excluded')
+            + '\n📄 CV: ' + (record['cv']['name'] if record['cv'] else 'не загружено')
             + '\n\nЧтобы получить первые результаты, нажми «🔎 Найти вакансии» в меню под строкой ввода. Автоматическую рассылку можно включить отдельно.'
             + '\n\nНазвания можно задавать любые; охват зависит от подключённых источников (ATS работодателей, IT-порталы и RocketJobs). Изменения применяются к следующей проверке, сохранённая история остаётся.'
             + '\nСуммы сравниваются внутри типа договора: UoP — gross, B2B — netto + VAT. Курсы валют и количество рабочих часов не предполагаются.')
@@ -102,17 +101,17 @@ def show(bot, config, sender, store, uid, message_id=None):
         r = dict(r, cv=bot.CV_META)
     p = r['preferences']
     buttons = [
-        [('Названия вакансий', 'edit:roles')],
-        [('Тип договора', 'choose:contracts'), ('Формат работы', 'choose:modes')],
-        [('Страны', 'countries'), ('Города', 'edit:cities')],
-        [('Зарплата от', 'edit:salary_min'), ('Зарплата до', 'edit:salary_max')],
-        [('Валюта / период', 'money')],
-        [('Уровень опыта', 'choose:levels'), ('Технологии', 'edit:technologies')],
-        [('Технологии: ' + ('все' if p['technology_match'] == 'all' else 'любая'), 'tech_mode')],
-        [('Язык работы', 'edit:languages'), ('Исключить слова', 'edit:excluded')],
-        [('Неизвестные условия / EU remote', 'unknown')],
+        [('🔎 Названия вакансий', 'edit:roles')],
+        [('📝 Тип договора', 'choose:contracts'), ('🏡 Формат работы', 'choose:modes')],
+        [('🌍 Страны', 'countries'), ('📍 Города', 'edit:cities')],
+        [('💰 Зарплата от', 'edit:salary_min'), ('💰 Зарплата до', 'edit:salary_max')],
+        [('💱 Валюта / период', 'money')],
+        [('🎯 Уровень опыта', 'choose:levels'), ('🛠 Технологии', 'edit:technologies')],
+        [('🔗 Технологии: ' + ('все' if p['technology_match'] == 'all' else 'любая'), 'tech_mode')],
+        [('🗣 Язык работы', 'edit:languages'), ('🚫 Исключить слова', 'edit:excluded')],
+        [('❔ Неизвестные условия / EU remote', 'unknown')],
         [('📄 Моё CV', 'cv')],
-        [('Часы доставки', 'delivery'), ('Часовой пояс', 'edit:timezone')],
+        [('🕒 Часы доставки', 'delivery'), ('🌐 Часовой пояс', 'edit:timezone')],
         [('▶️ Включить рассылку' if p['paused'] else '⏸ Приостановить рассылку', 'pause')],
     ]
     keys = [[dict(text=label, callback_data='settings:' + action) for label, action in row] for row in buttons]
