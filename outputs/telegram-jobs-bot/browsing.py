@@ -30,7 +30,7 @@ def overview_buttons(cid, index=0):
                                 [{'text': 'Все вакансии', 'callback_data': 'feed:list:0'}]]}
 
 
-def publish(bot, config, sender, entries, message_id=None, error='', collection_id=None):
+def publish(bot, config, sender, entries, message_id=None, error='', collection_id=None, open_card=False):
     ui.check_recipient(bot, config)
     cid = collection_id or create(bot.ROOT, entries)
     start_index = 0
@@ -41,7 +41,10 @@ def publish(bot, config, sender, entries, message_id=None, error='', collection_
             combined = list(dict.fromkeys(old + [row['id'] for row in entries]))
             db.execute('UPDATE collections SET jobs=? WHERE id=?', (json.dumps(combined), cid))
     text = summary(entries, getattr(bot, 'MULTIUSER', False)) + ('\nНекоторые площадки ещё проверяются. Найденные вакансии уже доступны.' if error else '')
-    ui.panel(bot, config, sender, text, overview_buttons(cid, start_index), message_id, key='collection-' + cid, reuse=message_id is not None)
+    if open_card:
+        show(bot, config, sender, cid, start_index, message_id)
+    else:
+        ui.panel(bot, config, sender, text, overview_buttons(cid, start_index), message_id, key='collection-' + cid, reuse=message_id is not None)
     now = dt.datetime.now(digest.ZONE).isoformat()
     with digest.connect(bot.ROOT) as db:
         db.executemany('UPDATE vacancies SET sent_at=COALESCE(sent_at,?) WHERE id=?', [(now, row['id']) for row in entries])
