@@ -26,11 +26,47 @@ CITY_COUNTRIES = {'warszawa': 'PL', 'krakow': 'PL', 'wroclaw': 'PL', 'poznan': '
 EUROPE = set('PL DE NL CZ ES PT FR LT LV EE IT AT BE BG HR CY DK FI GR HU IE LU MT RO SK SI SE NO CH IS GB UA'.split())
 LEVEL_WORDS = {'intern': r'intern|trainee|staz', 'junior': r'junior|entry.level',
                'mid': r'mid(?:dle)?|regular', 'senior': r'senior|sr',
-               'lead': r'lead|manager|staff|principal|head|architect'}
+               'lead': r'lead|staff|principal|head|architect|dyrektor'}
+
+ROLE_ALIASES = {
+    'operations manager': ['operations manager', 'operational manager', 'kierownik operacyjny', 'kierowniczka operacyjna', 'manager ds. operacyjnych'],
+    'operations specialist': ['operations specialist', 'operational specialist', 'specjalista ds. operacyjnych', 'specjalistka ds. operacyjnych', 'specjalista operacyjny', 'specjalistka operacyjna'],
+    'operations coordinator': ['operations coordinator', 'operational coordinator', 'koordynator operacyjny', 'koordynatorka operacyjna', 'koordynator ds. operacyjnych', 'koordynatorka ds. operacyjnych', 'koordynator wsparcia operacyjnego'],
+    'project coordinator': ['project coordinator', 'project coordination', 'koordynator projektu', 'koordynatorka projektu', 'koordynator projektow', 'koordynatorka projektow', 'koordynator ds. projektow'],
+    'change manager': ['change manager', 'change management', 'menedzer zmiany', 'zarzadzania zmiana'],
+    'product manager': ['product manager', 'menedzer produktu', 'manager produktu'],
+    'project manager': ['project manager', 'kierownik projektu', 'kierowniczka projektu', 'kierownik projektow'],
+}
+LANGUAGES = {'english': ['english', 'angielski', 'angielskiego'],
+             'polish': ['polish', 'polski', 'polskiego'], 'russian': ['russian', 'rosyjski', 'rosyjskiego'],
+             'german': ['german', 'niemiecki', 'niemieckiego'], 'french': ['french', 'francuski'],
+             'spanish': ['spanish', 'hiszpanski']}
+
+
+def detected_levels(job):
+    explicit = fold(job.get('level', ''))
+    title = fold(job.get('role', ''))
+    title_levels = {key for key, pattern in LEVEL_WORDS.items() if re.search(r'\b(?:' + pattern + r')\b', title)}
+    if title_levels:
+        return title_levels
+    found = {key for key, pattern in LEVEL_WORDS.items() if re.search(r'\b(?:' + pattern + r')\b', explicit)}
+    if re.search(r'\b(?:manager|expert)\b', explicit):
+        found.add('lead')
+    # A source's structured seniority is stronger evidence than a job-family word.
+    if found:
+        return found
+    return set()
+
+
+def language_matches(wanted, text):
+    aliases = LANGUAGES.get(fold(wanted), [wanted])
+    return any(contains(word, text) for word in aliases)
 
 
 def normalized(value):
     value = fold(value)
+    value = re.sub(r'\b(koordynator|specjalista|kierownik)\s*/\s*(?:koordynatorka|specjalistka|kierowniczka)\b', r'\1', value)
+    value = re.sub(r'\b(koordynator|specjalista)/-?ka\b', r'\1', value)
     return re.sub(r'front[ -]?end', 'frontend', re.sub(r'full[ -]?stack', 'fullstack', value))
 
 
@@ -135,51 +171,81 @@ def money_matches(job, p):
 
 
 def role_matches(role, title):
+    if normalized(role) in ('react', 'angular', 'frontend', 'fullstack'):
+        value = fold(title)
+        if re.search(r'\b(?:designer|recruiter|sales)\b', value) and not re.search(r'developer|engineer|programist', value):
+            return False
+        if re.search(r'react[ -]?native|\bios\b|\bandroid\b', value) and not re.search(r'\bweb\b|front[ -]?end|next\.?js|react\s+(?:developer|engineer)', value):
+            return False
     aliases = {
         'l&d': ['L&D', 'LND', 'Learning & Development', 'Learning and Development'],
         'lnd': ['L&D', 'LND', 'Learning & Development', 'Learning and Development'],
         'lnd specialist': ['L&D Specialist', 'Learning & Development Specialist', 'Learning and Development Specialist'],
         'l&d specialist': ['L&D Specialist', 'Learning & Development Specialist', 'Learning and Development Specialist'],
     }
-    return any(contains(v, title) for v in aliases.get(fold(role), [role]))
+    for suffix in ('coordinator', 'specialist', 'manager'):
+        variants = [f'{prefix} {suffix}' for prefix in ('L&D', 'LND', 'Learning & Development', 'Learning and Development')]
+        for variant in variants:
+            aliases[fold(variant)] = variants + (['training coordinator', 'koordynator ds. szkolen', 'koordynator szkolen', 'koordynatorka szkolen'] if suffix == 'coordinator' else [])
+    key = fold(role)
+    for family, variants in ROLE_ALIASES.items():
+        if key == family or key in [fold(v) for v in variants]:
+            return any(contains(v, title) for v in variants)
+    return any(contains(v, title) for v in aliases.get(key, [role]))
 
 
-def matches(job, p, preliminary=False):
+def rejection_reason(job, p, preliminary=False):
     title = job.get('role', '')
     text = ' '.join([title, job.get('description', ''), job.get('stack', ''), job.get('level', '')])
     if not p['roles'] or not any(role_matches(role, title) for role in p['roles']):
-        return False
+        return 'role'
     if any(contains(word, job.get('company', '') + ' ' + text) for word in p['excluded']):
-        return False
+        return 'excluded'
     if p['levels']:
-        detected = {key for key, pattern in LEVEL_WORDS.items() if re.search(r'\b(?:' + pattern + r')\b', fold(title + ' ' + job.get('level', '')))}
-        if detected and not detected & set(p['levels']) or not detected and not preliminary:
-            return False
+        detected = detected_levels(job)
+        if detected and not detected & set(p['levels']):
+            return 'level'
     if not preliminary and p['technologies']:
         hits = [contains(t, text) for t in p['technologies']]
         if not (all(hits) if p['technology_match'] == 'all' else any(hits)):
-            return False
-    if not preliminary and p['languages'] and not any(contains(t, text) for t in p['languages']):
-        return False
+            return 'technology'
+    known_languages = any(language_matches(t, text) for t in LANGUAGES)
+    if not preliminary and p['languages']:
+        for language, words in LANGUAGES.items():
+            title_requires = any(re.search(r'\bwith\s+' + re.escape(fold(word)) + r'\b', fold(title)) for word in words)
+            if title_requires and not any(language_matches(wanted, language + ' ' + ' '.join(words)) for wanted in p['languages']):
+                return 'language'
+    if not preliminary and p['languages'] and known_languages and not any(language_matches(t, text) for t in p['languages']):
+        return 'language'
     work = mode(job)
-    if p['modes'] and work not in p['modes']:
-        return False
+    if p['modes'] and work not in p['modes'] and (work is not None or not preliminary):
+        return 'work_mode'
     if p['countries']:
         codes = country_codes(job)
         broad_remote = work == 'remote' and p['remote_europe'] and not codes and bool(re.search(r'(?:remote.*(?:europe|\beu\b|\beea\b)|(?:europe|\beu\b|\beea\b).*remote)', fold(job.get('location', '')))) and bool(set(p['countries']) & EUROPE)
         worldwide = work == 'remote' and bool(re.search(r'worldwide|anywhere in the world|global remote', fold(job.get('location', ''))))
         if not codes & set(p['countries']) and not broad_remote and not worldwide:
-            return False
+            return 'country'
     if p['cities'] and work != 'remote':
         location = fold(job.get('location', ''))
         variants = [city(v.strip()) for v in re.split(r'[,/;|]+', location)]
         if not any(city(c) in variants or contains(city(c), location) or any(city(alias) == city(c) and contains(alias, location) for alias in CITY_ALIASES) for c in p['cities']):
-            return False
-    return preliminary or money_matches(job, p)
+            return 'city'
+    if not preliminary and not money_matches(job, p):
+        return 'salary_or_contract'
+    return None
+
+
+def matches(job, p, preliminary=False):
+    return rejection_reason(job, p, preliminary) is None
 
 
 def caveats(job, p):
     notes = []
+    if p['levels'] and not detected_levels(job):
+        notes.append('Уровень опыта явно не указан — проверь требования.')
+    if p['languages'] and not any(language_matches(t, job.get('description', '')) for t in LANGUAGES):
+        notes.append('Язык работы явно не указан — нужно уточнить.')
     if p['contracts'] and not any(v['contract'] for v in offers(job)) and not contract(job.get('contract', '')):
         notes.append('Тип договора не подтверждён.')
     if (p['salary_min'] is not None or p['salary_max'] is not None) and not any(v['currency'] == p['currency'] and v['period'] in (p['period'], 'year' if p['period'] == 'month' else 'month' if p['period'] == 'year' else p['period']) for v in offers(job)):

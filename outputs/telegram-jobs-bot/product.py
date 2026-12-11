@@ -108,12 +108,23 @@ class App:
                 text = 'Параметры изменились во время проверки или профиль ещё не настроен. Нажми «🔎 Найти вакансии», чтобы повторить поиск.'
             else:
                 text = ('🔎 Поиск выполнен частично.' if stats.get('errors') else '🔎 Поиск завершён.') + ' Подходящих вакансий: ' + str(stats['matches']) + '. Ранее не сохранённых: ' + str(stats['new']) + '. Отправлено сейчас: ' + str(stats.get('delivered', 0)) + '.'
+                text += '\nПроверено объявлений в этом проходе: ' + str(stats.get('candidates', 0)) + '; источников без ошибок: ' + str(stats.get('sources_ok', 0)) + '/' + str(stats.get('sources_total', 0)) + '.'
+                text += '\nУже сохранено по текущим параметрам: ' + str(stats.get('saved_matches', 0)) + '; непросмотренных: ' + str(stats.get('unseen_saved', 0)) + '.'
+                if stats.get('listing_sweep_pending') or stats.get('detail_remaining'):
+                    text += '\nОбход ещё не полный: оставшиеся страницы и описания проверяются следующими проходами.'
+                reasons = {}
+                for group in ('prefilter_rejections', 'detail_rejections'):
+                    for reason, count in stats.get(group, {}).items():
+                        reasons[reason] = reasons.get(reason, 0) + count
+                names = dict(role='название', level='уровень', country='страна', city='город', work_mode='формат', technology='технологии', language='язык', salary_or_contract='зарплата/договор', excluded='исключения')
+                if reasons:
+                    text += '\nОсновные причины отсева: ' + ', '.join(names.get(reason, reason) + ' — ' + str(count) for reason, count in sorted(reasons.items(), key=lambda item: -item[1])[:4]) + '.'
                 if stats.get('errors'):
                     text += '\nЧасть источников пока не ответила; результаты неполные. Автоматическая проверка повторится, если рассылка включена.'
                 if stats['matches']:
                     text += '\nСохранённые результаты — в «Вакансии» и «Непросмотренные».'
-                elif not stats.get('errors'):
-                    text += '\nВ проверенных источниках нет совпадений с текущими параметрами. Можно расширить условия поиска.'
+                elif not stats.get('errors') and not stats.get('saved_matches'):
+                    text += '\nВ просмотренной части источников совпадений пока нет. Это не означает, что весь рынок проверен.'
         except Exception as error:
             self.log('scan', uid, result='error', error=error, critical=True)
             text = 'Не удалось завершить поиск. Попробуй ещё раз немного позже; сохранённые вакансии остались доступны.'
@@ -208,7 +219,7 @@ class App:
         marker = self.root / '.owner-migrated'
         if marker.exists() and marker.read_text().strip() == str(uid):
             context.OUTBOX = legacy.OUTBOX
-            context.REQUIRE_CV_SCORE = True
+            context.REQUIRE_CV_SCORE = False
             context.OWNER_DOCUMENTS = record['cv'] is None
             facts_path = root / 'cv-facts.json'
             if context.OWNER_DOCUMENTS and facts_path.exists():
@@ -218,6 +229,7 @@ class App:
                         context.CV_META = dict(name=Path(context.CV_FACTS['source_pdf']).name, uploaded_at=context.CV_FACTS.get('uploaded_at'))
                 except (OSError, ValueError):
                     pass
+            context.REQUIRE_CV_SCORE = bool(getattr(context, 'CV_FACTS', None))
         return context, dict(token=self.token, chat_id=uid)
 
     def safe_ack(self, query_id):
@@ -402,10 +414,12 @@ class App:
                 db.execute('DELETE FROM profile_checks')
                 db.execute("INSERT OR REPLACE INTO meta VALUES('scan-revision',?)", (str(r['revision']),))
             latest = db.execute("SELECT value FROM meta WHERE key='scan-at'").fetchone()
-            if not manual and previous and int(previous['value']) == r['revision'] and latest and time.time() - float(latest['value']) < 300:
+            engine = db.execute("SELECT value FROM meta WHERE key='scan-engine-version'").fetchone()
+            if not manual and engine and engine['value'] == discovery.MATCHER_VERSION and previous and int(previous['value']) == r['revision'] and latest and time.time() - float(latest['value']) < 300:
                 return
             # Bound failing scans too; a chat message must not trigger a retry storm.
             db.execute("INSERT OR REPLACE INTO meta VALUES('scan-at',?)", (str(time.time()),))
+            db.execute("INSERT OR REPLACE INTO meta VALUES('scan-engine-version',?)", (discovery.MATCHER_VERSION,))
         jobs, stats = discovery.collect(ctx.ROOT, self.cache_root, self.sources, p)
         self.log('scan',uid,result='error' if stats.get('errors') and not stats.get('sources_ok') else 'warning' if stats.get('errors') else 'ok',critical=bool(stats.get('errors') and not stats.get('sources_ok')))
         current = self.store.get(uid)
@@ -416,6 +430,10 @@ class App:
         new = digest.ingest(ctx.ROOT, dict(id='profile-' + stats['checked_at'], checked_at=stats['checked_at'], jobs=jobs, morning=False, error='', multiuser=True))
         stats.update(new=new, revision=r['revision'])
         with digest.connect(ctx.ROOT) as db:
+            stored = db.execute("SELECT data,viewed_at FROM vacancies WHERE decision='new'").fetchall()
+        eligible = [row for row in stored if search_match.matches(json.loads(row['data']), p) and json.loads(row['data']).get('description_status') != 'closed']
+        stats.update(saved_matches=len(eligible), unseen_saved=sum(row['viewed_at'] is None for row in eligible))
+        with digest.connect(ctx.ROOT) as db:
             db.execute("INSERT OR REPLACE INTO meta VALUES('profile-scan',?)", (json.dumps(stats),))
             db.execute("DELETE FROM meta WHERE key='profile-scan-error'")
             if new:
@@ -423,6 +441,8 @@ class App:
             if not stats['errors']:
                 db.execute("INSERT OR REPLACE INTO meta VALUES('profile-last-complete',?)", (stats['checked_at'],))
         stats['delivered'] = self.deliver(uid, r['revision'], manual=manual) or 0
+        with digest.connect(ctx.ROOT) as db:
+            db.execute("INSERT OR REPLACE INTO meta VALUES('profile-scan',?)", (json.dumps(stats),))
         return stats
 
     def deliver(self, uid, revision=None, manual=False):
@@ -437,11 +457,16 @@ class App:
         ctx, config = self.context(uid)
         with digest.connect(ctx.ROOT) as db:
             entries = db.execute("SELECT * FROM vacancies WHERE sent_at IS NULL AND decision='new' ORDER BY first_seen DESC,id").fetchall()
-        entries = [r for r in entries if search_match.matches(json.loads(r['data']), record['preferences'])]
+        entries = [r for r in entries if search_match.matches(json.loads(r['data']), record['preferences']) and json.loads(r['data']).get('description_status') != 'closed']
         if entries:
             if getattr(ctx, 'REQUIRE_CV_SCORE', False):
                 import cv_scoring
-                entries = cv_scoring.prepare(ctx.ROOT, getattr(ctx, 'CV_FACTS', None), entries, delivery=True)
+                try:
+                    scored = cv_scoring.prepare(ctx.ROOT, getattr(ctx, 'CV_FACTS', None), entries, delivery=True)
+                    scored_by_id = {row['id']: row for row in scored}
+                    entries = [scored_by_id.get(row['id'], row) for row in entries]
+                except Exception as error:
+                    self.log('metrics.enrichment', uid, result='warning', error=error)
             if not entries:
                 return
             latest = self.store.get(uid)

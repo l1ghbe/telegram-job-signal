@@ -10,7 +10,7 @@ import urllib.request
 import urllib.error
 import uuid
 import http.client
-from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
+from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode, urljoin
 from pathlib import Path
 import collector
 import digest
@@ -30,7 +30,7 @@ PAGES = [
 
 REQUEST_LOCK = threading.Lock()
 LAST_REQUEST = {}
-HOST_SLOTS = {host: threading.BoundedSemaphore(2) for host in ('justjoin.it', 'nofluffjobs.com')}
+HOST_SLOTS = {host: threading.BoundedSemaphore(2) for host in ('justjoin.it', 'nofluffjobs.com', 'rocketjobs.pl')}
 
 def request_text(req):
     """Retry transient transport failures; respect HTTP rate limits."""
@@ -42,6 +42,11 @@ def request_text(req):
                 with urllib.request.urlopen(req, timeout=timeout) as response:
                     return response.read().decode('utf-8')
         except urllib.error.HTTPError as error:
+            if error.code == 308 and attempt < 2 and error.headers:
+                target = urljoin(req.full_url, error.headers.get('Location', ''))
+                if target != req.full_url and urlsplit(target).scheme == 'https' and urlsplit(target).hostname == urlsplit(req.full_url).hostname:
+                    req = urllib.request.Request(target, headers=dict(req.header_items()))
+                    continue
             if error.code not in (408, 500, 502, 503, 504) or attempt == 2:
                 raise
         except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.IncompleteRead):
@@ -113,12 +118,12 @@ def nfj_state(text):
     return json.loads(m.group(1))
 
 
-def listing(kind, text):
+def listing(kind, text, allow_empty=False):
     if kind in ('jj', 'rocket'):
         entries = [obj for value in flight(text) for obj in objects(value) if 'companyName' in obj and 'title' in obj and 'slug' in obj]
     else:
         entries = [p for obj in objects(nfj_state(text)) for p in obj.get('postings', [])]
-    if not entries:
+    if not entries and not allow_empty:
         raise ValueError('No readable public job records')
     return entries
 
@@ -176,7 +181,7 @@ def salaries(values):
     return ' | '.join(labels) or 'Вилка не опубликована', not eligible or any(eligible)
 
 
-def detail(kind, job, root, profile=None):
+def detail(kind, job, root, profile=None, parse_only=False):
     text = read(job['url'], root)
     postings = []
     for m in re.finditer(r'<script[^>]*type="application/ld\+json"[^>]*>(.*?)</script>', text, re.S):
@@ -184,6 +189,8 @@ def detail(kind, job, root, profile=None):
             if obj.get('@type') == 'JobPosting':
                 postings.append(obj)
     if not postings:
+        if parse_only:
+            raise ValueError('Job description could not be parsed')
         return None
     posting = postings[0]
     actual_title = collector.clean(posting.get('title') or job['role'])
@@ -218,18 +225,58 @@ def detail(kind, job, root, profile=None):
         description=plain, salary=money, contract='См. варианты в вилке', stack=' · '.join(job['skills'][:7]),
         published_label=('Публикация: ' + job['published_at']) if job['published_at'] else 'Дата публикации не указана',
         sort_at=job['rank_date'], note='Проверено на ' + ({'jj': 'Just Join IT', 'rocket': 'RocketJobs', 'nfj': 'No Fluff Jobs'}[kind]) + '. Новая для тебя находка; объявление могло быть опубликовано раньше.')
+    result['valid_through'] = until.isoformat() if expires else None
     if profile is not None:
         import search_match
         result.update(level=job['level'], salary_ranges=job['salaries'], country_codes=job.get('country_codes', []))
-        if not search_match.matches(result, profile):
+        if not parse_only and not search_match.matches(result, profile):
             return None
-        result['note'] += ' ' + search_match.caveats(result, profile)
+        if not parse_only:
+            result['note'] += ' ' + search_match.caveats(result, profile)
     return result
 
 
 
 MAX_PAGES = 20
 DETAIL_LIMIT = 60
+
+
+def listing_slice(kind, url, root, cursor=2, budget=3):
+    """Refresh page one and advance a bounded, resumable sweep of older pages."""
+    found, errors = {}, []
+    next_page, complete, checked = cursor, False, 0
+    pages = [1] + list(range(max(2, cursor), max(2, cursor) + budget - 1))
+    for page in pages:
+        try:
+            text = read(url if page == 1 else page_url(url, page), root)
+            rows = listing(kind, text, allow_empty=True)
+            if not rows:
+                # Empty results must still have a recognizable source response.
+                empty = any(o.get('postings') == [] for o in objects(nfj_state(text))) if kind == 'nfj' else any(o.get('offers') == [] for v in flight(text) for o in objects(v))
+                if empty:
+                    complete, next_page = True, 2
+                    break
+                raise ValueError('Unrecognized listing response')
+            checked += 1
+            for raw in rows:
+                key = raw.get('slug') or raw.get('url') or str(raw.get('id'))
+                found[key] = raw
+            totals = [o['totalPages'] for o in objects(nfj_state(text)) if 'postings' in o and 'totalPages' in o] if kind == 'nfj' else []
+            if (totals and page >= max(totals)) or (kind in ('jj', 'rocket') and len(rows) < 50):
+                complete, next_page = True, 2
+                break
+            if page != 1:
+                next_page = page + 1
+        except urllib.error.HTTPError as error:
+            if error.code == 404 and page > 1:
+                complete, next_page = True, 2
+            else:
+                errors.append(kind + ':page' + str(page) + ':HTTP' + str(error.code))
+            break
+        except Exception as error:
+            errors.append(kind + ':page' + str(page) + ':' + type(error).__name__)
+            break
+    return list(found.values()), errors, dict(cursor=next_page, complete=complete, pages=checked)
 
 
 def page_url(url, page):
