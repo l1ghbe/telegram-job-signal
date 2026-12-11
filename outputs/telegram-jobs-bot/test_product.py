@@ -158,13 +158,30 @@ class ProductTests(unittest.TestCase):
             self.app.scan_once()
         messages = [c.kwargs for c in self.sender.call_args_list if 'text' in c.kwargs]
         summaries = [m for m in messages if 'Поиск завершён.' in m['text']]
-        self.assertEqual(len(summaries), 2)
-        self.assertIn('Отправлено сейчас: 1', summaries[0]['text'])
-        self.assertIn('Отправлено сейчас: 0', summaries[1]['text'])
+        self.assertEqual(len(summaries), 1)
+        self.assertIn('Отправлено сейчас: 0', summaries[0]['text'])
+        cards = [m for m in messages if '📑 Вакансия' in m['text']]
+        self.assertEqual(len(cards), 1)
+        self.assertIn('Python Developer', cards[0]['text'])
+        self.assertEqual(cards[0]['reply_markup']['inline_keyboard'][0][0]['url'], jobs[0]['url'])
         self.assertTrue(all(m['chat_id'] == 101 for m in messages))
         self.assertTrue(self.app.store.get(101)['preferences']['paused'])
         with digest.connect(self.app.store.account_root(202)) as db:
             self.assertEqual(db.execute('SELECT count(*) FROM vacancies').fetchone()[0], 0)
+
+    def test_manual_search_opens_previously_notified_but_unseen_job(self):
+        self.app.store.ensure(101)
+        self.app.store.update(101, roles=['Python'], paused=True)
+        root = self.app.store.account_root(101)
+        job = dict(company='Example', role='Python Developer', location='Remote Poland', format='remote', url='https://example.test/unread')
+        digest.ingest(root, dict(id='previous', checked_at=profiles.now(), jobs=[job]))
+        with digest.connect(root) as db:
+            db.execute("UPDATE vacancies SET sent_at=?", (profiles.now(),))
+        self.app.request_search(101)
+        with patch.object(discovery, 'collect', return_value=([], dict(sources_ok=1, sources_total=1, errors=[], checked_at=profiles.now()))):
+            self.app.run_requested_search(101)
+        self.assertIn('📑 Вакансия 1 из 1', self.sender.call_args.kwargs['text'])
+        self.assertFalse(self.app.search_pending(101))
 
     def test_manual_search_failure_and_partial_results_are_explicit(self):
         self.app.store.ensure(101)

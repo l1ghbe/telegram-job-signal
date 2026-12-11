@@ -47,7 +47,7 @@ class PublicationTests(unittest.TestCase):
         self.assertIsNone(publication.rejection(dict(published_at='2026-12-11T14:00:00+03:00'), now=self.now))
         self.assertEqual(publication.rejection(dict(published_at='2026-12-12T12:00:00Z'), now=self.now), 'publication_age')
 
-    def test_auto_and_manual_delivery_have_independent_age_windows_and_shared_dedup(self):
+    def test_auto_deduplicates_notifications_and_manual_opens_only_unseen_in_age_window(self):
         with tempfile.TemporaryDirectory() as d:
             app = product.App(Path(d), 'test', sender=Mock(return_value=dict(message_id=7)), sources=[])
             try:
@@ -62,7 +62,11 @@ class PublicationTests(unittest.TestCase):
                 digest.ingest(root, dict(id='seed', checked_at=profiles.now(), multiuser=True, jobs=jobs))
                 self.assertEqual(app.deliver(101), 1)
                 self.assertIsNone(app.deliver(101))
+                # Auto notification is not a viewed card. Manual search opens one
+                # card immediately, then subsequent requests open the remaining unseen.
+                self.assertEqual(app.deliver(101, manual=True), 3)
                 self.assertEqual(app.deliver(101, manual=True), 2)
+                self.assertEqual(app.deliver(101, manual=True), 1)
                 self.assertIsNone(app.deliver(101, manual=True))
                 with digest.connect(root) as db:
                     self.assertEqual(db.execute('SELECT count(*) FROM vacancies WHERE sent_at IS NOT NULL').fetchone()[0], 3)

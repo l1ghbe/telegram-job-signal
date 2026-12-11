@@ -111,6 +111,11 @@ class App:
             return True
         try:
             stats = self.scan_user(uid, manual=True)
+            if stats and stats.get('delivered'):
+                # The actionable card is the search result; do not bury it under a report.
+                with self.request_lock:
+                    legacy.save(path, dict(request, state='done'))
+                return True
             if stats is None:
                 text = 'Параметры изменились во время проверки или профиль ещё не настроен. Нажми «🔎 Найти вакансии», чтобы повторить поиск.'
             else:
@@ -498,7 +503,8 @@ class App:
             self.cv_wakeup.set()
             return
         with digest.connect(ctx.ROOT) as db:
-            entries = db.execute("SELECT * FROM vacancies WHERE sent_at IS NULL AND decision='new' ORDER BY first_seen DESC,id").fetchall()
+            condition = "viewed_at IS NULL" if manual else "sent_at IS NULL"
+            entries = db.execute("SELECT * FROM vacancies WHERE " + condition + " AND decision='new' ORDER BY first_seen DESC,id").fetchall()
         entries = [r for r in entries if search_match.matches(json.loads(r['data']), record['preferences']) and json.loads(r['data']).get('description_status') != 'closed' and not publication.rejection(json.loads(r['data']), manual=manual, include_unknown=p['manual_unknown_date'])]
         if entries:
             if getattr(ctx, 'REQUIRE_CV_SCORE', False):
@@ -521,7 +527,7 @@ class App:
             entries = [row for row in entries if not publication.rejection(json.loads(row['data']), manual=manual, include_unknown=latest['preferences']['manual_unknown_date'])]
             if not entries:
                 return
-            browsing.publish(ctx, config, self.sender, entries)
+            browsing.publish(ctx, config, self.sender, entries, open_card=manual)
             return len(entries)
 
     def scan_once(self):

@@ -39,6 +39,16 @@ class BrowsingTests(unittest.TestCase):
         sends=[call for call in self.sender.call_args_list if call.args[1]=='sendMessage']
         self.assertEqual(len(sends),1)
 
+    def test_manual_publish_opens_card_and_keeps_remaining_unseen(self):
+        cid = browsing.publish(self.bot, self.config, self.sender, self.rows[:2], open_card=True)
+        self.assertEqual(self.sender.call_count, 1)
+        self.assertIn('📑 Вакансия 1 из 2', self.sender.call_args.kwargs['text'])
+        self.assertEqual(self.sender.call_args.kwargs['reply_markup']['inline_keyboard'][0][0]['url'], 'https://example.com/0')
+        saved = browsing.rows(self.root, cid)
+        self.assertIsNotNone(saved[0]['viewed_at'])
+        self.assertIsNone(saved[1]['viewed_at'])
+        self.assertTrue(all(row['sent_at'] for row in saved))
+
     def test_mark_advances_with_one_edit_and_persists(self):
         cid=browsing.publish(self.bot,self.config,self.sender,self.rows[:2])
         self.sender.reset_mock()
