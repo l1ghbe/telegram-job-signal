@@ -3,6 +3,7 @@ import datetime as dt
 import json
 import uuid
 import digest
+import publication
 import ui
 
 
@@ -114,6 +115,9 @@ def show(bot, config, sender, cid, index, message_id, prefix=''):
         nav.append({'text': 'Далее →', 'callback_data': 'browse:open:' + cid + ':' + str(index + 1)})
     if nav:
         keys.append(nav)
+    order = unseen_order(bot.ROOT)
+    keys.append([{'text': ('✓ ' if order == 'newest' else '') + 'Сначала новые', 'callback_data': 'unseen:sort:newest'},
+                 {'text': ('✓ ' if order == 'oldest' else '') + 'Сначала старые', 'callback_data': 'unseen:sort:oldest'}])
     keys.append([{'text': '👀 Непросмотренные', 'callback_data': 'feed:unseen'}])
     if getattr(bot, 'MULTIUSER', False):
         keys.append([{'text': '⚙️ Параметры поиска', 'callback_data': 'settings:home'}])
@@ -162,13 +166,48 @@ def callback(bot, config, sender, action, message_id):
                                       [{'text': 'Все вакансии', 'callback_data': 'feed:list:0'}]]}, message_id, key='collection-' + cid)
 
 
-def unseen(bot, config, sender, message_id=None):
+def unseen_order(root, order=None):
+    with digest.connect(root) as db:
+        if order in ('newest', 'oldest'):
+            db.execute("INSERT OR REPLACE INTO meta VALUES('unseen-order',?)", (order,))
+        saved = db.execute("SELECT value FROM meta WHERE key='unseen-order'").fetchone()
+    return saved['value'] if saved and saved['value'] in ('newest', 'oldest') else 'newest'
+
+
+def sort_unseen(root, entries, order=None):
+    order = unseen_order(root, order)
+    def key(row):
+        value = json.loads(row['data']).get('published_at')
+        try:
+            posted = publication.parse_date(value)
+            if posted is None:
+                raise ValueError('Unknown publication')
+            if posted.tzinfo is None:
+                if len(value) != 10:
+                    raise ValueError('Unconfirmed timezone')
+                posted = posted.replace(tzinfo=dt.timezone.utc)
+            stamp = posted.timestamp()
+            return (0, -stamp if order == 'newest' else stamp, row['id'])
+        except (ValueError, TypeError, AttributeError, OverflowError):
+            return (1, 0, row['id'])
+    return sorted(entries, key=key)
+
+
+def unseen(bot, config, sender, message_id=None, order=None):
+    ui.check_recipient(bot, config)
     with digest.connect(bot.ROOT) as db:
-        entries = db.execute("SELECT * FROM vacancies WHERE viewed_at IS NULL AND decision='new' ORDER BY first_seen DESC,id").fetchall()
+        entries = db.execute("SELECT * FROM vacancies WHERE viewed_at IS NULL AND decision='new'").fetchall()
+    entries = [r for r in entries if json.loads(r['data']).get('description_status') != 'closed']
     if getattr(bot, 'SEARCH_PROFILE', None):
         import search_match
         entries = [r for r in entries if search_match.matches(json.loads(r['data']), bot.SEARCH_PROFILE)]
+    entries = sort_unseen(bot.ROOT, entries, order)
     if not entries:
-        return ui.panel(bot, config, sender, 'Непросмотренных вакансий пока нет. Нажми «🔎 Найти вакансии» в меню под строкой ввода, чтобы запустить поиск. Если профиль ещё не настроен, сначала укажи названия вакансий в параметрах поиска.', digest.HOME, message_id, key='feed', reuse=message_id is not None)
+        return ui.panel(bot, config, sender, 'Непросмотренных вакансий пока нет. Нажми «🔎 Найти вакансии», чтобы запустить поиск.', digest.HOME, message_id, key='feed', reuse=message_id is not None)
+    if getattr(bot, 'CV_REQUIRED', False) and getattr(bot, 'CV_FACTS', None):
+        import cv_scoring
+        ready = cv_scoring.prepare(bot.ROOT, bot.CV_FACTS, entries)
+        # Keep publication order while preferring actionable scored cards.
+        entries = ready or entries
     cid = create(bot.ROOT, entries)
     return show(bot, config, sender, cid, 0, message_id)

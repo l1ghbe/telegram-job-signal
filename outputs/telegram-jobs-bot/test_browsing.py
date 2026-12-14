@@ -49,6 +49,25 @@ class BrowsingTests(unittest.TestCase):
         self.assertIsNone(saved[1]['viewed_at'])
         self.assertTrue(all(row['sent_at'] for row in saved))
 
+    def test_unseen_sort_uses_publication_date_unknown_last_and_is_per_account(self):
+        with digest.connect(self.root) as db:
+            for row, date in zip(self.rows, ['2026-12-10', None, '2026-12-12T10:00:00Z', 'invalid', '2026-12-11T12:00:00+02:00']):
+                job = json.loads(row['data'])
+                job['published_at'] = date
+                db.execute('UPDATE vacancies SET data=? WHERE id=?', (json.dumps(job), row['id']))
+            entries = db.execute('SELECT * FROM vacancies').fetchall()
+        newest = browsing.sort_unseen(self.root, entries)
+        self.assertEqual([r['id'] for r in newest[:3]], [self.rows[2]['id'], self.rows[4]['id'], self.rows[0]['id']])
+        oldest = browsing.sort_unseen(self.root, entries, 'oldest')
+        self.assertEqual([r['id'] for r in oldest[:3]], [self.rows[0]['id'], self.rows[4]['id'], self.rows[2]['id']])
+        self.assertEqual(browsing.unseen_order(self.root), 'oldest')
+        (self.root / 'another-account').mkdir()
+        self.assertEqual(browsing.unseen_order(self.root / 'another-account'), 'newest')
+        browsing.unseen(self.bot, self.config, self.sender)
+        self.assertIn('Senior React 0', self.sender.call_args.kwargs['text'])
+        buttons = self.sender.call_args.kwargs['reply_markup']['inline_keyboard']
+        self.assertTrue(any(b.get('callback_data') == 'unseen:sort:newest' for row in buttons for b in row))
+
     def test_mark_advances_with_one_edit_and_persists(self):
         cid=browsing.publish(self.bot,self.config,self.sender,self.rows[:2])
         self.sender.reset_mock()

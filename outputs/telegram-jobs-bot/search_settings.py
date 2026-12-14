@@ -73,7 +73,7 @@ def summary(record):
     return ('⚙️ ПАРАМЕТРЫ ПОИСКА\n\n'
             + ('⏸ Рассылка на паузе' if p['paused'] else '▶️ Рассылка включена')
             + '\n🕒 Доставка: ' + ('круглосуточно' if p['delivery_all_day'] else p['delivery_start'] + '–' + p['delivery_end']) + ' · ' + p['timezone']
-            + '\n🆕 Свежесть: авто — до 3 часов; ручной поиск — до 7 дней'
+            + '\n🆕 Свежесть: авто — до 24 часов; ручной поиск — до 7 дней'
             + '\n📅 Без даты при ручном поиске: ' + ('показывать с пометкой' if p['manual_unknown_date'] else 'скрывать')
             + '\n\n🔎 Вакансии: ' + joined('roles')
             + '\n📝 Договор: ' + joined('contracts', profiles.CONTRACTS)

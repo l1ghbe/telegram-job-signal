@@ -153,11 +153,25 @@ def ingest(root, batch):
                 continue
             url = canonical(job['url'])
             existing = db.execute('SELECT id,data FROM vacancies WHERE url=?', (url,)).fetchone()
-            if existing and len(job.get('description', '').strip()) >= 300:
+            if existing:
                 saved = json.loads(existing['data'])
-                if len(saved.get('description', '').strip()) < 300:
-                    saved.update(description=job['description'], description_status='ready')
-                    db.execute('UPDATE vacancies SET data=? WHERE id=?', (json.dumps(saved, ensure_ascii=False), existing['id']))
+                # Refresh public facts from the verified posting without changing
+                # decisions, viewed/sent timestamps or the original discovery time.
+                fields = ('company', 'role', 'location', 'format', 'remote', 'country_codes',
+                          'contract', 'salary', 'salary_ranges', 'stack', 'level', 'note',
+                          'published_label', 'valid_through')
+                for field in fields:
+                    if field in job:
+                        saved[field] = job[field]
+                import publication
+                if publication.parse_date(job.get('published_at')) is not None:
+                    saved['published_at'] = job['published_at']
+                if len(job.get('description', '').strip()) >= 300:
+                    if saved.get('description') != job['description']:
+                        saved.pop('cv_match', None)
+                    saved.update(description=job['description'], description_status=job.get('description_status', 'ready'))
+                db.execute('UPDATE vacancies SET data=? WHERE id=?', (json.dumps(saved, ensure_ascii=False), existing['id']))
+                continue
             if job_key(job) in known:
                 continue
             if db.execute('SELECT 1 FROM meta WHERE key=?', ('seen:' + url,)).fetchone():

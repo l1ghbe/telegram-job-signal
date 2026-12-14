@@ -157,9 +157,9 @@ class ProductTests(unittest.TestCase):
             self.app.request_search(101)
             self.app.scan_once()
         messages = [c.kwargs for c in self.sender.call_args_list if 'text' in c.kwargs]
-        summaries = [m for m in messages if 'Поиск завершён.' in m['text']]
+        summaries = [m for m in messages if 'В этом проходе новых' in m['text']]
         self.assertEqual(len(summaries), 1)
-        self.assertIn('Отправлено сейчас: 0', summaries[0]['text'])
+        self.assertNotIn('Проверено объявлений', summaries[0]['text'])
         cards = [m for m in messages if '📑 Вакансия' in m['text']]
         self.assertEqual(len(cards), 1)
         self.assertIn('Python Developer', cards[0]['text'])
@@ -194,7 +194,7 @@ class ProductTests(unittest.TestCase):
         path.write_text(json.dumps(dict(state='pending', requested_at=0)))
         with patch.object(discovery, 'collect', return_value=([], dict(sources_ok=0, errors=['source'], checked_at=profiles.now()))):
             self.app.run_requested_search(101)
-        self.assertIn('Поиск выполнен частично', self.sender.call_args.kwargs['text'])
+        self.assertIn('части источников', self.sender.call_args.kwargs['text'])
         self.assertNotIn('нет совпадений', self.sender.call_args.kwargs['text'])
 
     def test_search_result_notification_retries_without_scanning_again(self):
