@@ -87,7 +87,7 @@ class App:
                 text = 'Повторный поиск доступен через минуту после предыдущего запуска.'
             else:
                 legacy.save(path, dict(state='pending', requested_at=time.time()))
-                text = '🔎 Поиск поставлен в очередь: вакансии за последние 7 дней и открытые позиции без даты с явной пометкой, если они разрешены в параметрах. Проверю текущее CV перед карточками. Это не включает автоматическую рассылку, если она на паузе.'
+                text = '🔎 Ищу вакансии. Найденные карточки открою здесь.'
         result = self.sender(self.token, 'sendMessage', chat_id=uid, text=text, reply_markup=self.keyboard(uid))
         self.scan_wakeup.set()
         return result
@@ -119,26 +119,12 @@ class App:
             if stats is None:
                 text = 'Параметры изменились во время проверки или профиль ещё не настроен. Нажми «🔎 Найти вакансии», чтобы повторить поиск.'
             else:
-                text = ('🔎 Поиск выполнен частично.' if stats.get('errors') else '🔎 Поиск завершён.') + ' Подходящих вакансий: ' + str(stats['matches']) + '. Ранее не сохранённых: ' + str(stats['new']) + '. Отправлено сейчас: ' + str(stats.get('delivered', 0)) + '.'
-                text += '\nПроверено объявлений в этом проходе: ' + str(stats.get('candidates', 0)) + '; источников без ошибок: ' + str(stats.get('sources_ok', 0)) + '/' + str(stats.get('sources_total', 0)) + '.'
-                text += '\nУже сохранено по текущим параметрам: ' + str(stats.get('saved_matches', 0)) + '; непросмотренных: ' + str(stats.get('unseen_saved', 0)) + '.'
                 if stats.get('awaiting_metrics'):
-                    text += '\nЕщё ожидают полного описания или расчёта по текущему CV: ' + str(stats['awaiting_metrics']) + '.'
-                if stats.get('listing_sweep_pending') or stats.get('detail_remaining') or stats.get('query_variants_deferred'):
-                    text += '\nОбход ещё не полный. Повторный ручной поиск продолжит оставшиеся страницы, запросы и описания с сохранённой позиции.'
-                reasons = {}
-                for group in ('prefilter_rejections', 'detail_rejections'):
-                    for reason, count in stats.get(group, {}).items():
-                        reasons[reason] = reasons.get(reason, 0) + count
-                names = dict(role='название', level='уровень', country='страна', city='город', work_mode='формат', technology='технологии', language='язык', salary_or_contract='зарплата/договор', excluded='исключения', publication_age='старше окна поиска', publication_unknown='нет точной даты публикации')
-                if reasons:
-                    text += '\nОсновные причины отсева: ' + ', '.join(names.get(reason, reason) + ' — ' + str(count) for reason, count in sorted(reasons.items(), key=lambda item: -item[1])[:4]) + '.'
-                if stats.get('errors'):
-                    text += '\nЧасть источников пока не ответила; результаты неполные. Автоматическая проверка повторится, если рассылка включена.'
-                if stats['matches']:
-                    text += '\nСохранённые результаты — в «Вакансии» и «Непросмотренные».'
-                elif not stats.get('errors') and not stats.get('saved_matches'):
-                    text += '\nВ просмотренной части источников совпадений пока нет. Это не означает, что весь рынок проверен.'
+                    text = 'Подходящие вакансии ещё готовятся: загружаю описания и рассчитываю соответствие текущему CV. Готовые карточки доступны в «Непросмотренные».'
+                elif stats.get('errors'):
+                    text = 'Проверка части источников ещё не завершена. Пока нет новых готовых карточек по твоим параметрам. Сохранённые вакансии доступны в «Непросмотренные».'
+                else:
+                    text = 'В этом проходе новых непросмотренных вакансий по твоим параметрам нет. Попробуй расширить параметры поиска.'
         except Exception as error:
             self.log('scan', uid, result='error', error=error, critical=True)
             text = 'Не удалось завершить поиск. Попробуй ещё раз немного позже; сохранённые вакансии остались доступны.'
@@ -373,6 +359,8 @@ class App:
                 return browsing.callback(ctx, config, self.sender, action, mid)
             if action.startswith('feed:mark:'):
                 return digest.mark(ctx, config, self.sender, action, mid)
+            if action.startswith('unseen:sort:'):
+                return browsing.unseen(ctx, config, self.sender, mid, order=action.rsplit(':', 1)[1])
             if action.startswith(('feed:list:', 'feed:job:', 'feed:filter:')) or action == 'feed:unseen':
                 return digest.show(ctx, config, self.sender, action, mid)
             if action == 'feed:more':
@@ -473,7 +461,8 @@ class App:
         if r['cv']:
             import cv_scoring
             with digest.connect(ctx.ROOT) as db:
-                pending = db.execute("SELECT data FROM vacancies WHERE sent_at IS NULL AND decision='new'").fetchall()
+                condition = "viewed_at IS NULL" if manual else "sent_at IS NULL"
+                pending = db.execute("SELECT data FROM vacancies WHERE " + condition + " AND decision='new'").fetchall()
             current_ctx, _ = self.context(uid)
             facts = getattr(current_ctx, 'CV_FACTS', None)
             count = 0
@@ -510,7 +499,7 @@ class App:
             if getattr(ctx, 'REQUIRE_CV_SCORE', False):
                 import cv_scoring
                 try:
-                    scored = cv_scoring.prepare(ctx.ROOT, getattr(ctx, 'CV_FACTS', None), entries, delivery=True)
+                    scored = cv_scoring.prepare(ctx.ROOT, getattr(ctx, 'CV_FACTS', None), entries, delivery=not manual)
                     scored_by_id = {row['id']: row for row in scored}
                     entries = scored if record['cv'] else [scored_by_id.get(row['id'], row) for row in entries]
                 except Exception as error:
@@ -527,6 +516,8 @@ class App:
             entries = [row for row in entries if not publication.rejection(json.loads(row['data']), manual=manual, include_unknown=latest['preferences']['manual_unknown_date'])]
             if not entries:
                 return
+            if manual:
+                entries = browsing.sort_unseen(ctx.ROOT, entries)
             browsing.publish(ctx, config, self.sender, entries, open_card=manual)
             return len(entries)
 

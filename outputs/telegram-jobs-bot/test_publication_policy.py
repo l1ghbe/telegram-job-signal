@@ -17,10 +17,19 @@ class PublicationTests(unittest.TestCase):
     def job(self, age):
         return dict(published_at=(self.now - age).isoformat())
 
-    def test_auto_window_is_three_hours_from_publication(self):
-        for age in (dt.timedelta(), dt.timedelta(hours=2), dt.timedelta(hours=3)):
+    def test_auto_window_is_twenty_four_hours_from_publication(self):
+        for age in (dt.timedelta(), dt.timedelta(hours=3), dt.timedelta(hours=23), dt.timedelta(hours=24)):
             self.assertIsNone(publication.rejection(self.job(age), now=self.now))
-        self.assertEqual(publication.rejection(self.job(dt.timedelta(hours=3, seconds=1)), now=self.now), 'publication_age')
+        self.assertEqual(publication.rejection(self.job(dt.timedelta(hours=24, seconds=1)), now=self.now), 'publication_age')
+
+    def test_portal_fractional_precision_is_not_an_unknown_publication(self):
+        for fraction in ('1', '12', '123', '1234', '12345', '123456', '1234567', '123456789'):
+            for zone in ('Z', '+00:00', '+02:00'):
+                value = '2026-12-11T11:00:00.' + fraction + zone
+                self.assertIsNone(publication.rejection(dict(published_at=value), now=self.now), value)
+                self.assertIsNotNone(publication.parse_date(value))
+        self.assertEqual(publication.rejection(dict(published_at='2026-12-10T11:59:59.9999999Z'), now=self.now), 'publication_age')
+        self.assertEqual(publication.rejection(dict(published_at='2026-12-11T12:00:00.0000001'), now=self.now), 'publication_unknown')
 
     def test_manual_window_is_seven_days(self):
         self.assertIsNone(publication.rejection(self.job(dt.timedelta(days=7)), manual=True, now=self.now))

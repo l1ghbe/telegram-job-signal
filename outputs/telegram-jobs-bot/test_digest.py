@@ -28,6 +28,22 @@ class DigestTests(unittest.TestCase):
   self.assertEqual(self.sender.call_count,1)
   button=self.sender.call_args.kwargs['reply_markup']['inline_keyboard'][0][0]
   self.assertTrue(button['callback_data'].startswith('browse:open:'))
+ def test_refresh_updates_publication_but_preserves_delivery_and_decision(self):
+  old=dict(self.job(),published_at='2026-12-01T10:00:00Z')
+  digest.ingest(self.root,self.batch(jobs=[old]))
+  with digest.connect(self.root) as db:
+   db.execute("UPDATE vacancies SET sent_at='sent',viewed_at='viewed',decision='applied'")
+   before=dict(db.execute('SELECT * FROM vacancies').fetchone())
+  fresh=dict(old,published_at='2026-12-14T18:10:06.5242222Z',description='React TypeScript REST testing ' * 20)
+  self.assertEqual(digest.ingest(self.root,self.batch('refresh',jobs=[fresh])),0)
+  with digest.connect(self.root) as db:after=dict(db.execute('SELECT * FROM vacancies').fetchone())
+  self.assertEqual(json.loads(after['data'])['published_at'],fresh['published_at'])
+  for field in ('id','url','first_seen','sent_at','viewed_at','decision'):
+   self.assertEqual(before[field],after[field])
+  digest.ingest(self.root,self.batch('unknown',jobs=[dict(old,published_at=None)]))
+  with digest.connect(self.root) as db:
+   self.assertEqual(json.loads(db.execute('SELECT data FROM vacancies').fetchone()[0])['published_at'],fresh['published_at'])
+
  def test_delivers_all_matches_without_hourly_quota(self):
   jobs=[dict(self.job(),company='Company'+str(i),url='https://example.com/jobs/'+str(i)) for i in range(13)]
   digest.ingest(self.root,self.batch(jobs=jobs))

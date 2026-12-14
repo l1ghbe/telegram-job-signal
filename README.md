@@ -18,7 +18,7 @@ This project grew from a personal job-search tool into a multi-user application.
 | --- | --- |
 | **Personal search profiles** | Set job titles, seniority, technologies, languages, contracts, remote/hybrid/onsite preferences, countries and cities. Different users can search for different professions. |
 | **Manual and automatic discovery** | Request a search with `/search`, or enable scheduled delivery. Manual search also works while a personal subscription is paused. |
-| **Two freshness windows** | Automatic delivery uses verified publications from the last 3 hours. Manual search reaches back 7 days and can include open jobs explicitly labelled with an unknown date. |
+| **Two freshness windows** | Automatic delivery uses verified publications from the last 24 hours. Manual search reaches back 7 days and can include open jobs explicitly labelled with an unknown date. |
 | **Salary-aware matching** | Filter ranges by currency, period and contract type. Choose whether to include jobs with missing or incomparable salary information. |
 | **A manageable inbox** | Browse collections in one editable message, open unseen vacancies, and mark jobs as applied or declined. Previously delivered jobs are not sent again as new. |
 | **Flexible delivery** | Set a timezone and a delivery window, including overnight intervals, or receive jobs around the clock. |
@@ -133,7 +133,7 @@ The runtime uses Python's standard library for HTTP, SQLite, concurrency, DOCX t
 
 ## Tests
 
-The suite currently contains **239 tests**, covering profile isolation, forged callbacks, matching, deduplication, targeted source pagination, PDF/DOCX extraction, CV replacement races, pre-card scoring, publication-age windows, delivery scheduling and operational log privacy.
+The suite currently contains **245 tests**, covering profile isolation, forged callbacks, matching, deduplication, targeted source pagination, PDF/DOCX extraction, CV replacement races, pre-card scoring, publication-age windows, delivery scheduling and operational log privacy.
 
 ```sh
 python3 -m pip install -r requirements-runtime.txt

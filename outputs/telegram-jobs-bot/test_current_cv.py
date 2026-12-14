@@ -103,6 +103,20 @@ class CurrentCVTests(unittest.TestCase):
             rows = db.execute('SELECT * FROM vacancies').fetchall()
         return browsing.create(root, rows)
 
+    def test_manual_search_with_current_cv_opens_already_notified_unseen_card(self):
+        self.upload(101)
+        self.process(101)
+        self.seed(101)
+        root = self.app.store.account_root(101)
+        with digest.connect(root) as db:
+            db.execute("UPDATE vacancies SET sent_at=?", (profiles.now(),))
+        self.assertIsNone(self.app.deliver(101))
+        self.assertEqual(self.app.deliver(101, manual=True), 1)
+        self.assertIn('📑 Вакансия 1 из 1', self.sender.call_args.kwargs['text'])
+        self.assertIn('75% (3/4)', self.sender.call_args.kwargs['text'])
+        self.assertEqual(self.sender.call_args.kwargs['chat_id'], 101)
+        self.assertIsNone(self.app.deliver(101, manual=True))
+
     def test_current_upload_is_parsed_scored_then_shown(self):
         self.upload(101)
         cid = self.seed(101)
