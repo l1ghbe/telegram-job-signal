@@ -133,6 +133,46 @@ class ProductTests(unittest.TestCase):
         return dict(update_id=1, callback_query=dict(id='q', **{'from': {'id': uid}}, data=action,
                     message=dict(message_id=10, chat=dict(id=uid, type='private'))))
 
+    def test_owner_morning_checkpoint_runs_after_scan_failure_and_respects_pause(self):
+        for uid in (101, 202):
+            self.app.store.ensure(uid)
+            self.app.store.update(uid, roles=['Python'], paused=False)
+        (self.root / '.owner-migrated').write_text('101')
+        with patch.object(self.app, 'scan_user', side_effect=TimeoutError), \
+                patch.object(self.app, 'deliver'), patch.object(profiles, 'delivery_open', return_value=True), \
+                patch.object(digest, 'morning_checkpoint') as checkpoint:
+            self.app.scan_once()
+            self.assertEqual(checkpoint.call_count, 1)
+            self.assertEqual(checkpoint.call_args.args[1]['chat_id'], 101)
+            self.app.store.update(101, paused=True)
+            self.app.scan_once()
+            self.assertEqual(checkpoint.call_count, 1)
+
+    def test_morning_summary_retries_delivery_and_reports_partial_web_search(self):
+        self.app.store.ensure(101)
+        ctx, config = self.app.context(101)
+        now = dt.datetime(2026, 12, 15, 10, tzinfo=digest.ZONE)
+        digest.ingest(ctx.ROOT, dict(id='web', checked_at=now.isoformat(), morning=True,
+                                    jobs=[], error='private technical details'))
+        scan = dict(checked_at=now.isoformat(), sources_ok=17, sources_total=17,
+                    matches=42, unseen_saved=8, errors=[], awaiting_metrics=2)
+        with digest.connect(ctx.ROOT) as db:
+            db.execute("INSERT INTO meta VALUES('profile-scan',?)", (json.dumps(scan),))
+        self.sender.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            digest.morning_checkpoint(ctx, config, now)
+        self.sender.side_effect = None
+        self.sender.reset_mock()
+        digest.morning_checkpoint(ctx, config, now)
+        digest.morning_checkpoint(ctx, config, now)
+        texts = [call.kwargs['text'] for call in self.sender.call_args_list]
+        self.assertEqual(len(texts), 2)
+        self.assertIn('ограничениями', texts[0])
+        self.assertNotIn('private technical', texts[0])
+        self.assertIn('17 из 17', texts[1])
+        self.assertIn('сохранённых: 8', texts[1])
+        self.assertIn('ожидает описания', texts[1])
+
     def test_manual_search_guides_unconfigured_user_and_has_menu_button(self):
         self.app.handle(self.message(101, '/search'))
         self.assertFalse(self.app.search_pending(101))
