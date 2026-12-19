@@ -67,10 +67,27 @@ def morning_checkpoint(bot, config, now=None):
         latest = db.execute('SELECT * FROM batches WHERE checked_at LIKE ? ORDER BY checked_at DESC LIMIT 1', (now.date().isoformat()+'%',)).fetchone()
         if not latest:
             return
-        bot.api(config['token'], 'sendMessage', chat_id=config['chat_id'],
-                text='☀️ Бот на связи. Утренняя проверка подключённых источников выполнена.\n'
-                     'Новые карточки отправляются по мере обнаружения. Широкий веб-поиск — отдельно; его результат может прийти позже.\n'
-                     + ('⚠️ Некоторые источники недоступны.' if latest['error'] else 'Ошибок источников при последней проверке нет.'))
+        scan_row = db.execute("SELECT value FROM meta WHERE key='profile-scan'").fetchone()
+        failure = db.execute("SELECT value FROM meta WHERE key='profile-scan-error'").fetchone()
+        if scan_row:
+            scan = json.loads(scan_row['value'])
+            checked = dt.datetime.fromisoformat(scan['checked_at']).astimezone(ZONE)
+            if checked.date() != now.date():
+                return
+            text = ('☀️ Утренняя проверка вакансий.\n'
+                    f"Источники: {scan['sources_ok']} из {scan['sources_total']}. "
+                    f"Подходящих объявлений в последней проверке: {scan['matches']}.\n"
+                    f"Непросмотренных сохранённых: {scan.get('unseen_saved', 0)}. "
+                    'Новые готовые карточки отправляются отдельно; уже доставленные повторно не рассылаются.')
+            if failure or scan.get('errors'):
+                text += '\n⚠️ Проверка завершена не полностью. Это не означает отсутствие вакансий.'
+            if scan.get('awaiting_metrics'):
+                text += '\nЧасть карточек ожидает описания или расчёта соответствия CV.'
+        else:
+            text = ('☀️ Бот на связи. Утренняя проверка подключённых источников выполнена.\n'
+                    'Новые карточки отправляются по мере обнаружения. Широкий веб-поиск — отдельно; его результат может прийти позже.\n'
+                    + ('⚠️ Некоторые источники недоступны.' if latest['error'] else 'Ошибок источников при последней проверке нет.'))
+        bot.api(config['token'], 'sendMessage', chat_id=config['chat_id'], text=text)
         db.execute('INSERT OR REPLACE INTO meta VALUES(?,?)', (key, now.isoformat()))
 
 
@@ -80,12 +97,19 @@ def web_search_checkpoint(bot, config, now):
         return
     key = 'web-missing:' + now.date().isoformat()
     with LOCK, connect(bot.ROOT) as db:
-        found = db.execute('SELECT 1 FROM batches WHERE morning=1 AND checked_at LIKE ?', (now.date().isoformat() + '%',)).fetchone()
-        if found or db.execute('SELECT 1 FROM meta WHERE key=?', (key,)).fetchone():
+        found = db.execute('SELECT error FROM batches WHERE morning=1 AND checked_at LIKE ? ORDER BY checked_at DESC LIMIT 1', (now.date().isoformat() + '%',)).fetchone()
+        if found:
+            key = 'web-partial:' + now.date().isoformat()
+            if not found['error']:
+                return
+        if db.execute('SELECT 1 FROM meta WHERE key=?', (key,)).fetchone():
             return
         bot.api(config['token'], 'sendMessage', chat_id=config['chat_id'], text=
-                '⚠️ Утренняя веб-подборка сегодня не поступила. Это не означает отсутствие вакансий. '
-                'Почасовой сбор подключённых площадок работает отдельно; статус доступен в «Проверить бота».')
+                ('⚠️ Утренний веб-поиск завершён с ограничениями: часть страниц или дат публикации не удалось проверить. '
+                 'Неподтверждённые вакансии автоматически не рассылаются. Это не означает отсутствие новых вакансий. '
+                 if found else '⚠️ Утренняя веб-подборка сегодня не поступила. Это не означает отсутствие вакансий. ')
+                +
+                'Сбор подключённых площадок работает отдельно; статус доступен в «Проверить бота».')
         db.execute('INSERT OR REPLACE INTO meta VALUES(?,?)', (key, now.isoformat()))
 
 def canonical(url):

@@ -548,6 +548,18 @@ class App:
                     self.log('scan',record['user_id'],result='error',error=error,critical=True)
                     with digest.connect(self.store.account_root(record['user_id'])) as db:
                         db.execute("INSERT OR REPLACE INTO meta VALUES('profile-scan-error',?)", (json.dumps(dict(at=profiles.now(), type=type(error).__name__)),))
+                finally:
+                    # The supplementary web search belongs only to the migrated owner.
+                    # Check even after a failed scan; Telegram failures retry next pass.
+                    marker = self.root / '.owner-migrated'
+                    if (marker.exists() and marker.read_text().strip() == str(record['user_id'])
+                            and not record['preferences']['paused']
+                            and profiles.delivery_open(record['preferences'])):
+                        try:
+                            ctx, config = self.context(record['user_id'])
+                            digest.morning_checkpoint(ctx, config)
+                        except Exception as error:
+                            self.log('telegram', record['user_id'], result='warning', error=error)
         finally:
             self.scan_lock.release()
 
